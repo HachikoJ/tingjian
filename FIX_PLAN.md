@@ -262,5 +262,6 @@
 - 2026-10-04：第三轮恢复审计仍观察到同一 Docker Desktop 错误窗口和缺失 daemon socket；`docker compose config` 仍通过，未发现 ASR 模型文件。连续三轮恢复审计均未解除 T-06/T-12/T-25 的运行时阻塞。
 - 2026-10-04：恢复目标再次启动后 Docker Desktop 报告残留进程 PID 25495；通过错误窗口的“Stop processes”清理后，启动重新停在 vmnetd 管理员授权提示，`docker info` 仍失败。不能代替用户输入管理员凭据或接受该特权授权。
 - 2026-10-04：恢复后第二次审计仍见 `com.docker.backend`、Docker Desktop 进程和等待 vmnetd 特权授权的 `osascript`，但 Docker socket 仍不存在；Compose 配置可解析，ASR 模型仍缺失。
+- 2026-10-04：恢复后第三次审计：vmnetd 授权等待进程已持续存在，`docker info` 仍退出 1，Compose config 仍通过，工作区干净且 ASR 模型仍缺失；恢复后的同一阻塞达到三轮。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
