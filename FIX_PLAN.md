@@ -187,7 +187,7 @@
 
 ### T-26 结构化日志、指标和告警缺失
 
-- 状态：进行中；优先级：P2；工作量：M；依赖：T-01、T-02、T-08、T-19。
+- 状态：已完成；优先级：P2；工作量：M；依赖：T-01、T-02、T-08、T-19。
 - 问题/定位：现有日志主要是 `print`，没有 request ID、provider 耗时/重试、配额、磁盘和清理指标。
 - 修复目标/范围：结构化 request log、X-Request-ID、敏感字段脱敏、关键计数和告警阈值。
 - 验收/验证：失败请求可按 request ID 关联；日志无 token/Cookie/完整转写；超时、限流、磁盘阈值可检索。
@@ -212,7 +212,7 @@
 | T-02 | `test_talk_whisper_blocking_call_runs_outside_event_loop`；`api/talk` 外部调用使用 `asyncio.to_thread`，路由 deadline 已加入。 | 通过代码/回归测试。 |
 | T-03 | `test_talk_rejects_body_before_buffering_when_content_length_exceeds_limit`、`test_limited_reader_rejects_chunked_body_without_content_length`；Nginx 上传限制为 4m。 | 通过。 |
 | T-04 | `test_talk_uses_corrected_text_in_final_llm_prompt` 路径验证默认不写 `last.wav`；日志仅记录长度。 | 保留“待确认”，等待产品确认诊断保留时长。 |
-| T-05 | `test_voice_cleanup_enforces_file_count`；清理失败计数写入 metrics。 | 通过。 |
+| T-05 | `test_voice_cleanup_enforces_file_count`；清理失败计数写入 metrics；磁盘 critical 状态拒绝新的 TTS 写入。 | 通过。 |
 | T-06 | `docker compose config` 通过；`docker compose build --no-cache` 因本机 Docker socket 不存在失败，未执行镜像启动探针。 | 阻塞，不能标完成。 |
 | T-07 | `test_provider_url_rejects_insecure_and_private_hosts`、provider 音频 body 上限测试；下载逐块读取。 | 通过。 |
 | T-08 | `test_non_retryable_provider_failure_skips_duplicate_calls`、`test_retryable_provider_failure_is_bounded_to_three_attempts`；TTS 总 deadline 测试通过。 | 通过。 |
@@ -233,7 +233,7 @@
 | T-23 | `test_music_proxy_rejects_plain_http_media`；HTTP 和不安全来源不再接受。 | 通过。 |
 | T-24 | `/tmp/audio-deline-lock` 干净 venv 使用锁定依赖；`python -m pytest -q` 为 169 passed。 | 通过锁定环境；Docker 构建随 T-06 阻塞。 |
 | T-25 | Python `unittest` 169 tests OK；`python -m pytest -q` 为 `169 passed`；Node `node --test tests/*.test.mjs` 为 12 passed；Compose config 通过。 | 进行中，Docker build/启动探针缺失。 |
-| T-26 | 请求日志包含 `request_id`、path、status、duration；管理员保护的 `/metrics` 和敏感字段不落日志测试通过。 | 进行中；外部告警接入和磁盘阈值通知尚未在部署环境验证。 |
+| T-26 | 请求日志包含 `request_id`、path、status、duration；管理员保护的 `/metrics`；磁盘 warn/critical 状态转换产生有界结构化告警，critical 状态拒绝新 TTS；`test_critical_disk_state_rejects_new_tts_and_emits_bounded_alert` 通过。 | 通过代码和回归测试；外部监控平台接入不属于本轮范围。 |
 
 ### 当前阻塞与待确认
 
@@ -241,7 +241,7 @@
 - T-04：需要产品确认原始语音诊断保留时长；当前默认不保留，诊断开关为显式配置。
 - T-12：需要带模型文件的 ASR 运行时完成一次合法 WAV 与超限 WAV 的真实 HTTP 探针。
 - T-20：需要项目负责人确认各音乐/歌词来源授权和公开展示边界；未确认来源在 Compose 默认关闭完整歌词。
-- T-26：代码已提供结构化日志和受保护 metrics，但具体告警通道、阈值和接收方属于部署决策，尚未伪造为已完成。
+- T-26：代码级结构化日志、受保护 metrics 和磁盘阈值告警已完成；外部监控平台接入不属于本轮范围。
 
 ## 非本次范围
 
@@ -252,3 +252,4 @@
 - 2026-10-03：基线记录完成；系统 Python 缺少运行依赖，隔离 venv 中原有 142 测试通过。
 - 2026-10-04：完成阶段 1～3 的代码修复和回归测试；补齐 TTS 非瞬时错误不重试及 `/api/talk` 总 deadline。
 - 2026-10-04：隔离锁定环境 `pytest` 为 169 passed，Node 测试为 12 passed，`py_compile`、`git diff --check`、`docker compose config` 通过；Docker build 因 daemon 缺失阻塞。
+- 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。

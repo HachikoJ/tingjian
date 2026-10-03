@@ -7,6 +7,7 @@ import unittest
 import wave
 import asyncio
 import threading
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 from unittest.mock import AsyncMock
@@ -380,6 +381,22 @@ class InputAndStorageHardening(unittest.TestCase):
                  patch.object(radio, "MINIMAX_KEY", ""), patch.object(radio, "qwen_synth", side_effect=slow):
                 result = await radio.tts_to_mp3("测试", Path(tempfile.gettempdir()) / "deadline.mp3")
             self.assertFalse(result)
+        asyncio.run(invoke())
+
+    def test_critical_disk_state_rejects_new_tts_and_emits_bounded_alert(self):
+        async def invoke():
+            with patch.object(radio, "DISK_CRITICAL_FREE_BYTES", 100), \
+                 patch.object(radio, "DISK_WARN_FREE_BYTES", 200), \
+                 patch.object(radio.shutil, "disk_usage", return_value=SimpleNamespace(free=50)), \
+                 patch.object(radio, "DASHSCOPE_API_KEY", "key"), \
+                 patch.object(radio, "qwen_synth", new=AsyncMock(return_value=True)) as qwen:
+                radio._disk_alert_state = None
+                self.assertEqual(radio._check_disk_space(), "critical")
+                self.assertEqual(radio._check_disk_space(), "critical")
+                result = await radio.tts_to_mp3("测试", Path(tempfile.gettempdir()) / "disk.mp3")
+            self.assertFalse(result)
+            qwen.assert_not_awaited()
+            self.assertEqual(radio._metrics.get("disk_critical_total"), 1)
         asyncio.run(invoke())
 
 

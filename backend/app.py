@@ -13,6 +13,7 @@ import re
 import secrets
 import ipaddress
 import socket
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -86,6 +87,8 @@ MAX_AUDIO_SECONDS = max(1, int(os.getenv("MAX_AUDIO_SECONDS", "120")))
 TALK_KEEP_DEBUG_AUDIO = os.getenv("TALK_KEEP_DEBUG_AUDIO", "0").lower() in {"1", "true", "yes"}
 VOICE_MAX_FILES = max(40, int(os.getenv("VOICE_MAX_FILES", "200")))
 VOICE_MAX_BYTES = max(16 * 1024 * 1024, int(os.getenv("VOICE_MAX_BYTES", str(512 * 1024 * 1024))))
+DISK_WARN_FREE_BYTES = max(0, int(os.getenv("DISK_WARN_FREE_BYTES", str(1024 * 1024 * 1024))))
+DISK_CRITICAL_FREE_BYTES = max(0, int(os.getenv("DISK_CRITICAL_FREE_BYTES", str(64 * 1024 * 1024))))
 PROVIDER_MAX_BYTES = max(64 * 1024, int(os.getenv("PROVIDER_MAX_BYTES", str(8 * 1024 * 1024))))
 API_RATE_LIMIT = max(1, int(os.getenv("API_RATE_LIMIT", "120")))
 API_RATE_WINDOW = max(1, int(os.getenv("API_RATE_WINDOW", "60")))
@@ -115,6 +118,7 @@ _api_rate_buckets = {}
 _api_concurrency = asyncio.Semaphore(API_GLOBAL_CONCURRENCY)
 _tts_concurrency = asyncio.Semaphore(max(1, int(os.getenv("TTS_CONCURRENCY", "4"))))
 _metrics = {}
+_disk_alert_state = None
 _COSTLY_PATHS = frozenset({
     "/api/show", "/api/radio/playlist", "/api/talk", "/api/intent",
     "/api/chat", "/api/playback/resolve",
@@ -637,6 +641,9 @@ async def minimax_synth(text, path):
         raise TTSProviderFailure("minimax response invalid", retryable=False) from e
 
 async def tts_to_mp3(text, path):
+    if _check_disk_space() == "critical":
+        _metrics["audio_rejected_disk_total"] = _metrics.get("audio_rejected_disk_total", 0) + 1
+        return False
     try:
         return await asyncio.wait_for(_tts_to_mp3_inner(text, path), timeout=TTS_DEADLINE)
     except asyncio.TimeoutError:
@@ -842,6 +849,7 @@ def pick_fallback_url():
 def _cleanup_old_voice():
     """按文件数和字节数清理最老的非固定语音文件。"""
     try:
+        _check_disk_space()
         files = sorted(VOICE_DIR.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
         protected = lambda f: f.name.startswith(("fb_", "notice_")) or f.name.startswith(
             f"cooldown_{COOLDOWN_CONTENT_VERSION}_")
@@ -857,6 +865,26 @@ def _cleanup_old_voice():
     except Exception as e:
         _metrics["voice_cleanup_error_total"] = _metrics.get("voice_cleanup_error_total", 0) + 1
         print("cleanup:", type(e).__name__)
+
+
+def _check_disk_space():
+    """Emit one bounded alert per storage state transition and return that state."""
+    global _disk_alert_state
+    try:
+        free = shutil.disk_usage(DATA_DIR).free
+        state = "critical" if free <= DISK_CRITICAL_FREE_BYTES else "warn" if free <= DISK_WARN_FREE_BYTES else "ok"
+        if state != _disk_alert_state:
+            _disk_alert_state = state
+            _metrics[f"disk_{state}_total"] = _metrics.get(f"disk_{state}_total", 0) + 1
+            if state != "ok":
+                print(json.dumps({"event": "alert", "kind": "disk", "state": state,
+                                  "free_bytes": free}, ensure_ascii=False))
+        return state
+    except OSError as exc:
+        _metrics["disk_check_error_total"] = _metrics.get("disk_check_error_total", 0) + 1
+        print(json.dumps({"event": "alert", "kind": "disk", "state": "unknown",
+                          "error": type(exc).__name__}, ensure_ascii=False))
+        return "unknown"
 
 async def segments_to_items(library, segments, key, add_song_fallback=True):
     items, talks = [], []
