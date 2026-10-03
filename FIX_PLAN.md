@@ -176,7 +176,7 @@
 - 状态：已完成；优先级：P2；工作量：S；依赖：T-06。
 - 问题/定位：`backend/requirements.txt` 的 aiohttp 使用范围版本。
 - 修复目标/范围：锁定生产依赖、Docker/CI 使用同一锁文件。
-- 验收/验证：`/tmp/audio-deline-lock` 按 requirements.txt 安装并生成 lock；锁定环境运行 169 个测试全部通过。Docker 使用 lock 的构建仍受 T-06 阻塞。
+- 验收/验证：`/tmp/audio-deline-lock` 按 requirements.txt 安装并生成 lock；锁定环境运行 174 个测试全部通过。Docker 使用 lock 的构建仍受 T-06 阻塞。
 
 ### T-25 关键故障场景缺自动化测试
 
@@ -237,7 +237,7 @@
 
 ### 当前阻塞与待确认
 
-- T-06/T-25：本机没有运行中的 Docker daemon（`/Users/wilson/.docker/run/docker.sock` 不存在），因此不能声称镜像可构建、Compose 可启动或 healthcheck 通过。
+- T-06/T-25：本机没有运行中的 Docker daemon（`/Users/wilson/.docker/run/docker.sock` 不存在），因此不能声称镜像可构建、Compose 可启动或 healthcheck 通过。最新复核：`docker compose config` 通过，`docker info` 仍因 socket 不存在退出 1。
 - T-04：需要产品确认原始语音诊断保留时长；当前默认不保留，诊断开关为显式配置。
 - T-12：需要带模型文件的 ASR 运行时完成一次合法 WAV 与超限 WAV 的真实 HTTP 探针。
 - T-20：需要项目负责人确认各音乐/歌词来源授权和公开展示边界；未确认来源在 Compose 默认关闭完整歌词。
@@ -255,5 +255,6 @@
 - 2026-10-04：requirements.lock 改为 pip-compile 生成的带 hashes 锁定文件；干净 venv 的 `pip install --require-hashes` 和 174 个 Python 测试均通过。
 - 2026-10-04：尝试 `docker desktop start`，约两分钟后仍因 Docker Desktop 未完成启动而取消；Docker socket 仍不存在。
 - 2026-10-04：本轮继续执行基线复核：174 个 Python 测试、12 个 Node 测试、`py_compile`、`git diff --check`、`docker compose config` 均通过；`systemd-analyze` 与 `nginx` 在当前主机不可用，未伪造部署语法验证结果。
+- 2026-10-04：再次复核锁定环境：`pytest -q` 为 174 passed，`unittest discover` 为 174 tests OK，Node 为 12 passed；`docker info` 仍因 Docker socket 不存在失败，仓库未发现 ASR 模型文件。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
