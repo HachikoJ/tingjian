@@ -212,9 +212,9 @@
 | T-02 | `test_talk_whisper_blocking_call_runs_outside_event_loop`、`test_mixed_episode_has_an_overall_deadline`；`api/talk` 和混合电台外部调用使用 `asyncio.to_thread`，两条链路均有整体 deadline。 | 通过代码/回归测试。 |
 | T-03 | `test_talk_rejects_body_before_buffering_when_content_length_exceeds_limit`、`test_limited_reader_rejects_chunked_body_without_content_length`；Nginx 上传限制为 4m。 | 通过。 |
 | T-04 | `test_talk_uses_corrected_text_in_final_llm_prompt` 路径验证默认不写 `last.wav`；日志仅记录长度。 | 保留“待确认”，等待产品确认诊断保留时长。 |
-| T-05 | `test_voice_cleanup_enforces_file_count`；清理失败计数写入 metrics；磁盘 critical 状态拒绝新的 TTS 写入。 | 通过。 |
+| T-05 | `test_voice_cleanup_enforces_file_count`；`/api/talk` 返回前也调用全局清理；清理失败计数写入 metrics；磁盘 critical 状态拒绝新的 TTS 写入。 | 通过。 |
 | T-06 | 已修正 ASR Dockerfile 的根目录 build context `COPY` 路径；`docker compose config` 通过；`docker compose build --no-cache` 和 `docker buildx build --check` 均因本机 Docker socket 不存在失败，未执行镜像启动探针。 | 阻塞，不能标完成。 |
-| T-07 | `test_provider_url_rejects_insecure_and_private_hosts`、provider 音频 body 上限测试；下载逐块读取。 | 通过。 |
+| T-07 | `test_provider_url_rejects_insecure_and_private_hosts`、`test_audio_download_revalidates_each_redirect`、provider 音频 body 上限测试；下载逐块读取并逐跳校验重定向。 | 通过。 |
 | T-08 | `test_non_retryable_provider_failure_skips_duplicate_calls`、`test_retryable_provider_failure_is_bounded_to_three_attempts`；TTS 总 deadline 测试通过。 | 通过。 |
 | T-09 | `test_talk_file_names_are_unique_for_same_logical_key`、原子写测试；UUID 后缀和 `os.replace` 已验证。 | 通过。 |
 | T-10 | `test_talk_uses_corrected_text_in_final_llm_prompt` 断言传给最终 LLM 的 prompt。 | 通过。 |

@@ -527,18 +527,28 @@ async def local_synth(text, path):
 
 
 async def _download_audio(url):
-    _validate_download_url(url)
+    current = _validate_download_url(url)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as client:
-        async with client.get(url) as response:
-            response.raise_for_status()
-            chunks = []
-            total = 0
-            async for chunk in response.content.iter_chunked(64 * 1024):
-                total += len(chunk)
-                if total > PROVIDER_MAX_BYTES:
-                    raise ValueError("audio response too large")
-                chunks.append(chunk)
-            data = b"".join(chunks)
+        for _ in range(4):
+            async with client.get(current, allow_redirects=False) as response:
+                if 300 <= response.status < 400:
+                    location = response.headers.get("Location")
+                    if not location:
+                        raise ValueError("audio redirect missing location")
+                    current = _validate_download_url(urllib.parse.urljoin(current, location))
+                    continue
+                response.raise_for_status()
+                chunks = []
+                total = 0
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    total += len(chunk)
+                    if total > PROVIDER_MAX_BYTES:
+                        raise ValueError("audio response too large")
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+                break
+        else:
+            raise ValueError("too many audio redirects")
     if not data:
         raise ValueError("empty audio response")
     return data
@@ -1733,6 +1743,7 @@ async def api_talk(request: Request):
             items2.append(song_item(verified, requested=True))
         final_lines = [it["url"] for it in items2 if it["kind"] in ("talk", "song")]
 
+    _cleanup_old_voice()
     if not final_lines:
         raise HTTPException(502, "无可用回应")
     return Response("\n".join(final_lines), media_type="text/plain; charset=utf-8")

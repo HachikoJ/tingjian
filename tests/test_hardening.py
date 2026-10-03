@@ -66,6 +66,37 @@ class InputAndStorageHardening(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     radio._validate_download_url(value)
 
+    def test_audio_download_revalidates_each_redirect(self):
+        class RedirectResponse:
+            status = 302
+            headers = {"Location": "http://127.0.0.1/private"}
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+
+        class Session:
+            def get(self, *args, **kwargs):
+                self.args = args
+                self.kwargs = kwargs
+                return RedirectResponse()
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+
+        def validate(url):
+            if url.startswith("http://"):
+                raise ValueError("unsafe redirect")
+            return url
+
+        async def invoke():
+            with patch.object(radio, "_validate_download_url", side_effect=validate), \
+                 patch.object(radio.aiohttp, "ClientSession", return_value=Session()):
+                with self.assertRaises(ValueError):
+                    await radio._download_audio("https://allowed.example/audio")
+        asyncio.run(invoke())
+
     def test_music_proxy_rejects_plain_http_media(self):
         self.assertFalse(proxy._allowed_media_url("http://music.126.net/audio.mp3"))
         self.assertTrue(proxy._allowed_media_url("https://music.126.net/audio.mp3"))
@@ -272,12 +303,14 @@ class InputAndStorageHardening(unittest.TestCase):
             with patch.object(radio, "_whisper_transcribe", return_value="原始文本"), \
                  patch.object(radio, "llm_json", side_effect=llm), \
                  patch.object(radio, "fetch_library", return_value=[]), \
-                 patch.object(radio, "tts_to_mp3", new=AsyncMock(return_value=True)):
+                 patch.object(radio, "tts_to_mp3", new=AsyncMock(return_value=True)), \
+                 patch.object(radio, "_cleanup_old_voice") as cleanup:
                 response = await radio.api_talk(request)
             self.assertEqual(response.status_code, 200)
             self.assertIn("修正文本", prompts[1])
             self.assertNotIn("原始文本", prompts[1])
             self.assertFalse((radio.TALK_IN_DIR / "last.wav").exists())
+            cleanup.assert_called_once()
         asyncio.run(invoke())
 
     def test_talk_invalid_llm_shape_degrades_without_traceback(self):
