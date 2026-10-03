@@ -8,6 +8,7 @@ import wave
 import asyncio
 from pathlib import Path
 from unittest.mock import patch
+from unittest.mock import AsyncMock
 
 from musiclib import proxy_server as proxy
 
@@ -100,6 +101,94 @@ class InputAndStorageHardening(unittest.TestCase):
             self.assertEqual(first, 200)
             self.assertEqual(second, 429)
         asyncio.run(invoke())
+
+    def test_talk_rejects_body_before_buffering_when_content_length_exceeds_limit(self):
+        async def invoke():
+            messages = []
+            body = b"x" * 101
+            async def receive():
+                return {"type": "http.request", "body": body, "more_body": False}
+            async def send(message):
+                messages.append(message)
+            scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                     "method": "POST", "scheme": "http", "path": "/api/talk", "raw_path": b"/api/talk",
+                     "query_string": b"", "root_path": "", "server": ("test", 80),
+                     "client": ("test", 1234), "headers": [(b"content-length", b"101")]}
+            with patch.object(radio, "MAX_AUDIO_BYTES", 100):
+                await radio.app(scope, receive, send)
+            status = next(message["status"] for message in messages if message["type"] == "http.response.start")
+            self.assertEqual(status, 413)
+        asyncio.run(invoke())
+
+    def test_talk_file_names_are_unique_for_same_logical_key(self):
+        async def invoke():
+            with patch.object(radio, "tts_to_mp3", new=AsyncMock(return_value=True)):
+                first = await radio.segments_to_items([], [{"type": "talk", "text": "a"}], "same")
+                second = await radio.segments_to_items([], [{"type": "talk", "text": "a"}], "same")
+            self.assertNotEqual(first[0]["url"], second[0]["url"])
+        asyncio.run(invoke())
+
+    def test_talk_uses_corrected_text_in_final_llm_prompt(self):
+        async def invoke():
+            prompts = []
+            async def receive():
+                return {"type": "http.request", "body": wav_bytes(), "more_body": False}
+            request = radio.Request({"type": "http", "method": "POST", "path": "/api/talk",
+                                     "raw_path": b"/api/talk", "query_string": b"", "headers": [],
+                                     "client": ("test", 1), "server": ("test", 80), "scheme": "http"}, receive)
+            def llm(prompt, max_tokens=900):
+                prompts.append(prompt)
+                return {"fixed": "修正文本"} if len(prompts) == 1 else {"reply": "好的", "song_title": ""}
+            with patch.object(radio, "_whisper_transcribe", return_value="原始文本"), \
+                 patch.object(radio, "llm_json", side_effect=llm), \
+                 patch.object(radio, "fetch_library", return_value=[]), \
+                 patch.object(radio, "tts_to_mp3", new=AsyncMock(return_value=True)):
+                response = await radio.api_talk(request)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("修正文本", prompts[1])
+            self.assertNotIn("原始文本", prompts[1])
+        asyncio.run(invoke())
+
+    def test_external_errors_do_not_escape_in_fetch_library_detail(self):
+        with patch.object(radio.urllib.request, "urlopen", side_effect=RuntimeError("token=secret /srv/private")):
+            with self.assertRaises(radio.HTTPException) as error:
+                radio.fetch_library()
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertNotIn("secret", str(error.exception.detail))
+        self.assertNotIn("/srv/private", str(error.exception.detail))
+
+    def test_ncm_cookie_jar_filters_domain_and_expiry(self):
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            cookie_file = Path(directory) / "cookies.txt"
+            cookie_file.write_text(
+                "music.163.com\tTRUE\t/\tFALSE\t0\tok\tvalue\n"
+                "evil.example\tTRUE\t/\tFALSE\t0\tbad\tsecret\n"
+                f"music.163.com\tTRUE\t/\tFALSE\t{int(time.time()) - 1}\told\tgone\n"
+            )
+            with patch.object(radio, "NCM_COOKIE_FILE", cookie_file), patch.object(radio, "_ncm_cookie_cache", None):
+                headers = radio._ncm_cookie_headers()
+        self.assertEqual(headers, {"Cookie": "ok=value"})
+
+    def test_visit_database_has_daily_distinct_visitor_cap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "visits.sqlite3"
+            with patch.object(radio, "VISITS_DB", db), patch.object(radio, "VISIT_DAILY_MAX", 1), \
+                 patch.object(radio, "visit_day", return_value="2026-10-04"):
+                self.assertEqual(radio.record_visit("visitor-a"), (1, 1))
+                self.assertEqual(radio.record_visit("visitor-b"), (1, 1))
+
+    def test_voice_cleanup_enforces_file_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            voice_dir = Path(directory)
+            for index in range(4):
+                target = voice_dir / f"voice-{index}.mp3"
+                target.write_bytes(bytes([index]))
+                os.utime(target, (index, index))
+            with patch.object(radio, "VOICE_DIR", voice_dir), patch.object(radio, "VOICE_MAX_FILES", 2), \
+                 patch.object(radio, "VOICE_MAX_BYTES", 100):
+                radio._cleanup_old_voice()
+            self.assertLessEqual(len(list(voice_dir.glob("*.mp3"))), 2)
 
 
 if __name__ == "__main__":

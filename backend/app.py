@@ -88,6 +88,7 @@ VOICE_MAX_BYTES = max(16 * 1024 * 1024, int(os.getenv("VOICE_MAX_BYTES", str(512
 PROVIDER_MAX_BYTES = max(64 * 1024, int(os.getenv("PROVIDER_MAX_BYTES", str(8 * 1024 * 1024))))
 API_RATE_LIMIT = max(1, int(os.getenv("API_RATE_LIMIT", "120")))
 API_RATE_WINDOW = max(1, int(os.getenv("API_RATE_WINDOW", "60")))
+API_RATE_BUCKET_MAX = max(100, int(os.getenv("API_RATE_BUCKET_MAX", "10000")))
 API_GLOBAL_CONCURRENCY = max(1, int(os.getenv("API_GLOBAL_CONCURRENCY", "8")))
 PROVIDER_DAILY_BUDGET = max(0, int(os.getenv("PROVIDER_DAILY_BUDGET", "5000")))
 VISIT_DAILY_MAX = max(100, int(os.getenv("VISIT_DAILY_MAX", "10000")))
@@ -218,6 +219,11 @@ class ConnectedRoute(APIRoute):
                     if bucket is None or now - bucket[0] >= API_RATE_WINDOW:
                         bucket = [now, 0]
                         _api_rate_buckets[client] = bucket
+                    if len(_api_rate_buckets) > API_RATE_BUCKET_MAX:
+                        expired = [key for key, value in _api_rate_buckets.items()
+                                   if now - value[0] >= API_RATE_WINDOW]
+                        for key in expired[: max(1, len(expired) // 2)]:
+                            _api_rate_buckets.pop(key, None)
                     if bucket[1] >= API_RATE_LIMIT:
                         retry_after = max(1, int(API_RATE_WINDOW - (now - bucket[0])))
                         return JSONResponse({"detail": "请求过于频繁，请稍后重试"}, status_code=429,
@@ -1663,6 +1669,11 @@ def api_visits(req: VisitReq, response: Response, request: Request):
         if bucket is None or now - bucket[0] >= API_RATE_WINDOW:
             bucket = [now, 0]
             _api_rate_buckets["visit:" + client_key] = bucket
+        if len(_api_rate_buckets) > API_RATE_BUCKET_MAX:
+            expired = [key for key, value in _api_rate_buckets.items()
+                       if now - value[0] >= API_RATE_WINDOW]
+            for key in expired[: max(1, len(expired) // 2)]:
+                _api_rate_buckets.pop(key, None)
         if bucket[1] >= min(API_RATE_LIMIT * 5, 60):
             raise HTTPException(429, "访问统计请求过于频繁", headers={"Retry-After": "60"})
         bucket[1] += 1
