@@ -1,0 +1,59 @@
+"""Regression tests for the production hardening tasks."""
+import importlib.util
+import io
+import os
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("radio_hardening", ROOT / "backend" / "app.py")
+radio = importlib.util.module_from_spec(spec)
+with patch.dict(os.environ, {"DATA_DIR": tempfile.mkdtemp(prefix="tingjian-hardening-")}):
+    spec.loader.exec_module(radio)
+
+
+def wav_bytes(seconds=1, channels=1, sample_width=2, rate=16000):
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setnchannels(channels)
+        wav.setsampwidth(sample_width)
+        wav.setframerate(rate)
+        wav.writeframes(b"\0" * int(rate * seconds * channels * sample_width))
+    return stream.getvalue()
+
+
+class InputAndStorageHardening(unittest.TestCase):
+    def test_wav_info_requires_pcm16_mono_16khz_and_complete_data(self):
+        rate, channels, size = radio._wav_info(wav_bytes())
+        self.assertEqual((rate, channels), (16000, 1))
+        self.assertGreater(size, 0)
+        with self.assertRaises(radio.HTTPException):
+            radio._wav_info(wav_bytes(channels=2))
+        with self.assertRaises(radio.HTTPException):
+            radio._wav_info(wav_bytes(sample_width=1))
+        with self.assertRaises(radio.HTTPException):
+            radio._wav_info(wav_bytes(rate=8000))
+
+    def test_atomic_write_never_leaves_target_without_complete_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            radio._atomic_write_text(path, "完整内容")
+            self.assertEqual(path.read_text(), "完整内容")
+            self.assertFalse(any(path.parent.glob(".*.state.json.*")))
+
+    def test_provider_url_rejects_insecure_and_private_hosts(self):
+        for value in ("http://example.test/a", "https://127.0.0.1/a", "file:///tmp/a"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    radio._validate_download_url(value)
+
+    def test_production_docs_are_disabled(self):
+        self.assertIsNone(radio.app.openapi_url)
+        self.assertIsNone(radio.app.docs_url)
+
+
+if __name__ == "__main__":
+    unittest.main()

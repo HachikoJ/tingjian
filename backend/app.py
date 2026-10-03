@@ -9,15 +9,21 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import ipaddress
+import socket
 import sqlite3
+import tempfile
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.routing import APIRoute
 import aiohttp
@@ -65,9 +71,83 @@ NAS_BASE_URL = os.getenv("NAS_BASE_URL", "http://127.0.0.1:8001")
 HOST_NAME = os.getenv("HOST_NAME", "小蓝")
 RADIO_BASE = os.getenv("RADIO_BASE", "http://127.0.0.1:8100").rstrip("/")
 
+APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 VOICE_DIR = DATA_DIR / "voice"
 VOICE_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    VOICE_DIR.chmod(0o700)
+except OSError:
+    pass
+
+MAX_AUDIO_BYTES = max(64 * 1024, int(os.getenv("MAX_AUDIO_BYTES", str(4 * 1024 * 1024))))
+MAX_AUDIO_SECONDS = max(1, int(os.getenv("MAX_AUDIO_SECONDS", "120")))
+TALK_KEEP_DEBUG_AUDIO = os.getenv("TALK_KEEP_DEBUG_AUDIO", "0").lower() in {"1", "true", "yes"}
+VOICE_MAX_FILES = max(40, int(os.getenv("VOICE_MAX_FILES", "200")))
+VOICE_MAX_BYTES = max(16 * 1024 * 1024, int(os.getenv("VOICE_MAX_BYTES", str(512 * 1024 * 1024))))
+PROVIDER_MAX_BYTES = max(64 * 1024, int(os.getenv("PROVIDER_MAX_BYTES", str(8 * 1024 * 1024))))
+API_RATE_LIMIT = max(1, int(os.getenv("API_RATE_LIMIT", "120")))
+API_RATE_WINDOW = max(1, int(os.getenv("API_RATE_WINDOW", "60")))
+API_GLOBAL_CONCURRENCY = max(1, int(os.getenv("API_GLOBAL_CONCURRENCY", "8")))
+PROVIDER_DAILY_BUDGET = max(0, int(os.getenv("PROVIDER_DAILY_BUDGET", "5000")))
+VISIT_DAILY_MAX = max(100, int(os.getenv("VISIT_DAILY_MAX", "10000")))
+TALK_DEADLINE = max(5.0, float(os.getenv("TALK_DEADLINE", "150")))
+TTS_DEADLINE = max(5.0, float(os.getenv("TTS_DEADLINE", "180")))
+ALARM_ADMIN_TOKEN = os.getenv("ALARM_ADMIN_TOKEN", "").strip()
+ALARM_PUBLIC_WRITE = os.getenv("ALARM_PUBLIC_WRITE", "0").lower() in {"1", "true", "yes"}
+_audio_download_domains = tuple(
+    item.strip().lower().lstrip(".")
+    for item in os.getenv(
+        "AUDIO_DOWNLOAD_DOMAINS",
+        "dashscope.aliyuncs.com,aliyuncs.com,minimaxi.com",
+    ).split(",") if item.strip()
+)
+
+_provider_budget_lock = Lock()
+_provider_budget_day = ""
+_provider_budget_used = 0
+_api_rate_lock = Lock()
+_api_rate_buckets = {}
+_api_concurrency = asyncio.Semaphore(API_GLOBAL_CONCURRENCY)
+_tts_concurrency = asyncio.Semaphore(max(1, int(os.getenv("TTS_CONCURRENCY", "4"))))
+_COSTLY_PATHS = frozenset({
+    "/api/show", "/api/radio/playlist", "/api/talk", "/api/intent",
+    "/api/chat", "/api/playback/resolve",
+})
+
+
+def _provider_budget_reserve(provider: str):
+    """Reserve one external provider call before doing network I/O."""
+    global _provider_budget_day, _provider_budget_used
+    if PROVIDER_DAILY_BUDGET <= 0:
+        return
+    today = visit_day()
+    with _provider_budget_lock:
+        if today != _provider_budget_day:
+            _provider_budget_day = today
+            _provider_budget_used = 0
+        if _provider_budget_used >= PROVIDER_DAILY_BUDGET:
+            raise HTTPException(429, "外部服务调用额度已用尽", headers={"Retry-After": "3600"})
+        _provider_budget_used += 1
+
+
+def _atomic_write_bytes(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _atomic_write_text(path: Path, text: str):
+    _atomic_write_bytes(path, text.encode("utf-8"))
 
 PROFILE_FILE = DATA_DIR / "profile.json"
 VISITS_DB = DATA_DIR / "visits.sqlite3"
@@ -87,6 +167,11 @@ def record_visit(token):
             "day TEXT NOT NULL, visitor_hash TEXT NOT NULL, "
             "PRIMARY KEY (day, visitor_hash))"
         )
+        before = conn.execute("SELECT 1 FROM visits WHERE day = ? AND visitor_hash = ?", (day, visitor_hash)).fetchone()
+        if before is None:
+            today_before = conn.execute("SELECT COUNT(*) FROM visits WHERE day = ?", (day,)).fetchone()[0]
+            if today_before >= VISIT_DAILY_MAX:
+                return today_before, conn.execute("SELECT COUNT(*) FROM visits").fetchone()[0]
         conn.execute(
             "INSERT OR IGNORE INTO visits (day, visitor_hash) VALUES (?, ?)",
             (day, visitor_hash),
@@ -119,8 +204,40 @@ class ConnectedRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def connected(request):
+            request_id = request.headers.get("x-request-id", "").strip()[:128] or uuid.uuid4().hex
+            request.state.request_id = request_id
+            started = time.monotonic()
+            costly = request.url.path in _COSTLY_PATHS
+            acquired = False
+            if costly:
+                forwarded = request.headers.get("x-forwarded-for", "")
+                client = forwarded.split(",", 1)[0].strip() or (request.client.host if request.client else "unknown")
+                now = time.monotonic()
+                with _api_rate_lock:
+                    bucket = _api_rate_buckets.get(client)
+                    if bucket is None or now - bucket[0] >= API_RATE_WINDOW:
+                        bucket = [now, 0]
+                        _api_rate_buckets[client] = bucket
+                    if bucket[1] >= API_RATE_LIMIT:
+                        retry_after = max(1, int(API_RATE_WINDOW - (now - bucket[0])))
+                        return JSONResponse({"detail": "请求过于频繁，请稍后重试"}, status_code=429,
+                                            headers={"Retry-After": str(retry_after), "X-Request-ID": request_id})
+                    bucket[1] += 1
+                try:
+                    await asyncio.wait_for(_api_concurrency.acquire(), timeout=1.0)
+                    acquired = True
+                except asyncio.TimeoutError:
+                    return JSONResponse({"detail": "服务繁忙，请稍后重试"}, status_code=429,
+                                        headers={"Retry-After": "5", "X-Request-ID": request_id})
             if request.url.path not in {"/api/show", "/api/intent", "/api/chat", "/api/playback/resolve"}:
-                return await handler(request)
+                response = await handler(request)
+                response.headers["X-Request-ID"] = request_id
+                if acquired:
+                    _api_concurrency.release()
+                print(json.dumps({"event": "request", "request_id": request_id,
+                                  "path": request.url.path, "status": response.status_code,
+                                  "duration_ms": round((time.monotonic() - started) * 1000, 1)}, ensure_ascii=False))
+                return response
             await request.body()
             task = asyncio.create_task(handler(request))
             try:
@@ -129,16 +246,34 @@ class ConnectedRoute(APIRoute):
                         task.cancel()
                         return Response(status_code=499)
                     await asyncio.wait({task}, timeout=0.1)
-                return await task
+                response = await task
+                response.headers["X-Request-ID"] = request_id
+                print(json.dumps({"event": "request", "request_id": request_id,
+                                  "path": request.url.path, "status": response.status_code,
+                                  "duration_ms": round((time.monotonic() - started) * 1000, 1)}, ensure_ascii=False))
+                return response
             finally:
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+                if acquired:
+                    _api_concurrency.release()
         return connected
 
 
-app = FastAPI(title="听间 Tingjian · AI 音乐电台")
+app = FastAPI(
+    title="听间 Tingjian · AI 音乐电台",
+    docs_url="/docs" if APP_ENV != "production" else None,
+    redoc_url="/redoc" if APP_ENV != "production" else None,
+    openapi_url="/openapi.json" if APP_ENV != "production" else None,
+)
 app.router.route_class = ConnectedRoute
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
 
 # ---------------- 主题与包装 ----------------
 THEMES = [
@@ -166,7 +301,8 @@ def fetch_library():
         with urllib.request.urlopen(NAS_LIST_URL, timeout=8) as r:
             text = r.read().decode("utf-8")
     except Exception as e:
-        raise HTTPException(502, f"无法读取在线曲库: {e}")
+        print("曲库读取失败:", type(e).__name__)
+        raise HTTPException(502, "无法读取在线曲库，请稍后重试")
     out = []
     for line in text.splitlines():
         line = line.strip()
@@ -254,16 +390,28 @@ def llm_request(user_text, max_tokens=900):
         headers={"Content-Type": "application/json",
                  "Authorization": "Bearer " + DEEPSEEK_KEY})
 def llm_json(user_text, max_tokens=900):
+    _provider_budget_reserve("llm")
     with urllib.request.urlopen(llm_request(user_text, max_tokens), timeout=60) as r:
-        data = json.loads(r.read().decode())
+        body = r.read(PROVIDER_MAX_BYTES + 1)
+        if len(body) > PROVIDER_MAX_BYTES:
+            raise ValueError("provider response too large")
+        data = json.loads(body.decode())
     return json.loads(data["choices"][0]["message"]["content"])
 
 
 async def post_provider(req):
+    _provider_budget_reserve(urllib.parse.urlsplit(req.full_url).hostname or "provider")
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as client:
         async with client.post(req.full_url, data=req.data, headers=dict(req.header_items())) as response:
             response.raise_for_status()
-            return await response.read()
+            chunks = []
+            total = 0
+            async for chunk in response.content.iter_chunked(64 * 1024):
+                total += len(chunk)
+                if total > PROVIDER_MAX_BYTES:
+                    raise ValueError("provider response too large")
+                chunks.append(chunk)
+            return b"".join(chunks)
 
 
 async def llm_json_async(user_text, max_tokens=900):
@@ -287,28 +435,62 @@ async def local_synth(text, path):
         timeout = aiohttp.ClientTimeout(total=LOCAL_TTS_TIMEOUT)
         async with aiohttp.ClientSession(timeout=timeout) as client:
             async with client.post(
-                    f"{LOCAL_TTS_URL}/synthesize",
-                    json={"text": text, "speed": LOCAL_TTS_SPEED}) as response:
+                f"{LOCAL_TTS_URL}/synthesize",
+                json={"text": text, "speed": LOCAL_TTS_SPEED}) as response:
                 response.raise_for_status()
-                audio_data = await response.read()
+                if hasattr(response, "content"):
+                    audio_data = await response.content.read(PROVIDER_MAX_BYTES + 1)
+                else:
+                    audio_data = await response.read()
+                if len(audio_data) > PROVIDER_MAX_BYTES:
+                    raise ValueError("local TTS response too large")
         if not audio_data:
             raise ValueError("empty local TTS response")
         normalized_audio = await asyncio.to_thread(normalize_speech, audio_data)
-        Path(path).write_bytes(normalized_audio)
+        _atomic_write_bytes(Path(path), normalized_audio)
         return True
     except Exception as e:
-        print("Local TTS 失败:", type(e).__name__, str(e)[:160])
+        print("Local TTS 失败:", type(e).__name__)
         return False
 
 
 async def _download_audio(url):
+    _validate_download_url(url)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as client:
         async with client.get(url) as response:
             response.raise_for_status()
-            data = await response.read()
+            chunks = []
+            total = 0
+            async for chunk in response.content.iter_chunked(64 * 1024):
+                total += len(chunk)
+                if total > PROVIDER_MAX_BYTES:
+                    raise ValueError("audio response too large")
+                chunks.append(chunk)
+            data = b"".join(chunks)
     if not data:
         raise ValueError("empty audio response")
     return data
+
+
+def _validate_download_url(url):
+    if not isinstance(url, str):
+        raise ValueError("invalid audio URL")
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme != "https" or not host or parts.username or parts.password:
+        raise ValueError("unsupported audio URL")
+    if _audio_download_domains and not any(host == domain or host.endswith("." + domain)
+                                           for domain in _audio_download_domains):
+        raise ValueError("unsupported audio host")
+    try:
+        addresses = {item[4][0] for item in socket.getaddrinfo(host, parts.port or 443, type=socket.SOCK_STREAM)}
+    except OSError as exc:
+        raise ValueError("audio host lookup failed") from exc
+    for address in addresses:
+        ip = ipaddress.ip_address(address)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise ValueError("private audio host")
+    return url
 
 
 def _audio_bytes_from_data(value):
@@ -348,10 +530,10 @@ async def qwen_synth(text, path):
             print("Qwen TTS 无音频:", payload.get("code") or "missing output.audio")
             return False
         normalized_audio = await asyncio.to_thread(normalize_speech, audio_data)
-        Path(path).write_bytes(normalized_audio)
+        _atomic_write_bytes(Path(path), normalized_audio)
         return True
     except Exception as e:
-        print("Qwen TTS 失败:", type(e).__name__, str(e)[:160])
+        print("Qwen TTS 失败:", type(e).__name__)
         return False
 
 
@@ -369,7 +551,7 @@ async def minimax_synth(text, path):
     try:
         data = await post_provider(req)
     except Exception as e:
-        print("MiniMax 失败:", e)
+        print("MiniMax 失败:", type(e).__name__)
         return False
     try:
         j = json.loads(data.decode("utf-8"))
@@ -379,12 +561,20 @@ async def minimax_synth(text, path):
         if not hexaudio:
             print("MiniMax 无 audio:", str(j)[:200]); return False
         normalized_audio = await asyncio.to_thread(normalize_speech, bytes.fromhex(hexaudio))
-        Path(path).write_bytes(normalized_audio)
+        _atomic_write_bytes(Path(path), normalized_audio)
         return True
     except Exception as e:
-        print("MiniMax 解析失败:", e, str(data[:160])); return False
+        print("MiniMax 解析失败:", type(e).__name__); return False
 
 async def tts_to_mp3(text, path):
+    try:
+        return await asyncio.wait_for(_tts_to_mp3_inner(text, path), timeout=TTS_DEADLINE)
+    except asyncio.TimeoutError:
+        print("TTS 总超时")
+        return False
+
+
+async def _tts_to_mp3_inner(text, path):
     if LOCAL_TTS_URL and await local_synth(text, str(path)):
         return True
     if DASHSCOPE_API_KEY:
@@ -404,10 +594,10 @@ async def tts_to_mp3(text, path):
         import edge_tts
         await edge_tts.Communicate(text, EDGE_TTS_VOICE).save(str(path))
         normalized = await asyncio.to_thread(normalize_speech, Path(path).read_bytes())
-        Path(path).write_bytes(normalized)
+        _atomic_write_bytes(Path(path), normalized)
         return True
     except Exception as e:
-        print("TTS 失败:", e)
+        print("TTS 失败:", type(e).__name__)
         return False
 
 # ---------------- 固定串场语音 (失败兜底, 预生成缓存) ----------------
@@ -569,14 +759,20 @@ def pick_fallback_url():
 
 # ---------------- 组节目 ----------------
 def _cleanup_old_voice():
-    """语音文件超过 240 个时删最老, 防磁盘膨胀 (固定串场 fb_* 保留)"""
+    """按文件数和字节数清理最老的非固定语音文件。"""
     try:
         files = sorted(VOICE_DIR.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
-        if len(files) > 240:
-            for f in files[: len(files) - 200]:
-                if f.name.startswith(("fb_", "notice_")) or f.name.startswith(f"cooldown_{COOLDOWN_CONTENT_VERSION}_"):
-                    continue
-                f.unlink(missing_ok=True)
+        protected = lambda f: f.name.startswith(("fb_", "notice_")) or f.name.startswith(
+            f"cooldown_{COOLDOWN_CONTENT_VERSION}_")
+        removable = [f for f in files if not protected(f)]
+        total = sum(f.stat().st_size for f in files)
+        for f in removable:
+            if len(files) <= VOICE_MAX_FILES and total <= VOICE_MAX_BYTES:
+                break
+            size = f.stat().st_size
+            f.unlink(missing_ok=True)
+            total -= size
+            files.remove(f)
     except Exception as e:
         print("cleanup:", e)
 
@@ -589,7 +785,7 @@ async def segments_to_items(library, segments, key, add_song_fallback=True):
             text = (seg.get("text") or "").strip()
             if not text:
                 continue
-            fname = f"{key}_{talk_idx:02d}.mp3"
+            fname = f"{key}_{uuid.uuid4().hex[:12]}_{talk_idx:02d}.mp3"
             talk_idx += 1
             talks.append((fname, text))
             items.append({"kind": "talk", "url": f"/voice/{fname}", "text": text,
@@ -611,7 +807,8 @@ async def segments_to_items(library, segments, key, add_song_fallback=True):
         if result.get("song"):
             items.append(song_item(result["song"]))
     async def do_tts(fname, text):
-        return fname, await tts_to_mp3(text, VOICE_DIR / fname)
+        async with _tts_concurrency:
+            return fname, await tts_to_mp3(text, VOICE_DIR / fname)
     if talks:
         _cleanup_old_voice()
         results = await asyncio.gather(*[do_tts(f, t) for f, t in talks])
@@ -628,6 +825,7 @@ async def segments_to_items(library, segments, key, add_song_fallback=True):
                     else:
                         it["kind"] = "text"  # 极端兜底: 纯文稿
                         it.pop("url", None)
+        _cleanup_old_voice()
     return items
 
 async def make_show(library, theme, tod, tod_note, exclude, recommendation=None):
@@ -837,12 +1035,13 @@ async def api_intent(req: IntentReq):
         raw = ({"actions": [{"type": "play_song", "title": quoted.group(1), "artist": ""}]}
                if quoted else await llm_json_async(user, max_tokens=700))
     except Exception as e:
-        print("intent LLM 失败:", e)
+        print("intent LLM 失败:", type(e).__name__)
         raw = {"reply": f"嗯，你说的是「{msg}」吗？我接着放歌陪你。", "actions": []}
     if not isinstance(raw, dict):
         raw = {}
-    reply = str(raw.get("reply") or "").strip()
+    reply = str(raw.get("reply") or "").strip()[:1000]
     actions = raw.get("actions") if isinstance(raw.get("actions"), list) else []
+    actions = actions[:20]
 
     segs = []
     if reply:
@@ -914,12 +1113,16 @@ def api_alarm_get():
     return a
 
 @app.post("/api/alarm")
-def api_alarm_set(req: AlarmReq):
+def api_alarm_set(req: AlarmReq, request: Request):
+    if not ALARM_PUBLIC_WRITE:
+        supplied = request.headers.get("x-admin-token", "")
+        if not ALARM_ADMIN_TOKEN or not supplied or not secrets.compare_digest(supplied, ALARM_ADMIN_TOKEN):
+            raise HTTPException(403, "闹钟设置需要管理员权限")
     import re
     t = req.time.strip()
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
         raise HTTPException(400, "time 需为 HH:MM")
-    ALARM_FILE.write_text(json.dumps({"enabled": bool(req.enabled), "time": t}, ensure_ascii=False), "utf-8")
+    _atomic_write_text(ALARM_FILE, json.dumps({"enabled": bool(req.enabled), "time": t}, ensure_ascii=False))
     return {"saved": True}
 
 # 电台播放列表短缓存: 闹钟/播放器刚拉过的整期在 5 分钟内直接复用,
@@ -938,6 +1141,10 @@ def _ncm_cookie_headers():
     if _ncm_cookie_cache is None:
         try:
             pairs = []
+            target_host = (urllib.parse.urlsplit(NCM_API).hostname or "").lower()
+            allowed_domains = {target_host, "music.163.com", ".music.163.com"}
+            allowed_domains.update(x.strip().lower() for x in os.getenv("NCM_COOKIE_ALLOWED_DOMAINS", "").split(",") if x.strip())
+            now = int(time.time())
             for ln in NCM_COOKIE_FILE.read_text("utf-8", errors="ignore").splitlines():
                 ln = ln.strip()
                 if not ln or ln.startswith("#"):
@@ -945,7 +1152,28 @@ def _ncm_cookie_headers():
                 parts = ln.split("\t")
                 # jar 行: domain flag path secure expiry name value
                 if len(parts) >= 7:
-                    pairs.append(f"{parts[5]}={parts[6]}")
+                    domain = parts[0].lower()
+                    path = parts[2] or "/"
+                    secure = parts[3].upper() == "TRUE"
+                    try:
+                        expiry = int(parts[4])
+                    except ValueError:
+                        expiry = 0
+                    if not any(domain == allowed or domain.endswith("." + allowed.lstrip("."))
+                               for allowed in allowed_domains if allowed):
+                        continue
+                    if expiry and expiry <= now:
+                        continue
+                    if not path.startswith("/"):
+                        continue
+                    if secure and urllib.parse.urlsplit(NCM_API).scheme != "https":
+                        # The local proxy may still require this cookie; it is sent only
+                        # to the explicitly configured NCM host, never to arbitrary URLs.
+                        if target_host not in {"127.0.0.1", "localhost", "::1"}:
+                            continue
+                    name, value = parts[5].strip(), parts[6].strip()
+                    if name and "\r" not in value and "\n" not in value:
+                        pairs.append(f"{name}={value}")
             _ncm_cookie_cache = "; ".join(pairs)
         except Exception:
             _ncm_cookie_cache = ""
@@ -956,7 +1184,7 @@ def _load_liked():
     try:
         return json.loads(LIKED_FILE.read_text("utf-8"))
     except Exception as e:
-        print("liked 池加载失败:", e)
+        print("liked 池加载失败:", type(e).__name__)
         return []
 
 def _ncm_by_liked_id(song_id) -> str:
@@ -977,9 +1205,9 @@ def _load_recent():
 
 def _save_recent(recent):
     try:
-        _RECENT_FILE.write_text(json.dumps(recent, ensure_ascii=False), "utf-8")
-    except Exception:
-        pass
+        _atomic_write_text(_RECENT_FILE, json.dumps(recent, ensure_ascii=False))
+    except Exception as e:
+        print("recent 保存失败:", type(e).__name__)
 
 def _norm(s: str) -> str:
     import re as _re
@@ -1018,7 +1246,7 @@ def _resolve_candidate(local_lib, liked, kind, obj):
 async def make_mixed_episode():
     """生成一期连续电台: 混合本地+网易云 liked, 返回纯文本行 (口播mp3 与 歌URL 交替)"""
     import time as _tt
-    library = fetch_library()
+    library = await asyncio.wait_for(asyncio.to_thread(fetch_library), timeout=10)
     liked = _load_liked()
     recent = _load_recent()
     tod, tod_note = time_of_day()
@@ -1038,16 +1266,18 @@ async def make_mixed_episode():
             '只输出 JSON: {"open":"开场白","items":[{"talk":"引介口播","title":"候选里原样标题"},...]}'
             f"\n\n(title 必须与上面候选行完全一致, 含 [本地]/[网易] 前缀)")
     try:
-        raw = llm_json(user)
+        raw = await asyncio.wait_for(asyncio.to_thread(llm_json, user, 900), timeout=60)
     except Exception as e:
-        print("电台 LLM 失败, 走模板:", e)
+        print("电台 LLM 失败, 走模板:", type(e).__name__)
         raw = {"open": f"{tod}，欢迎来到《{theme['name']}》。",
                "items": [{"talk": "先来一首。", "title": c} for c in cands[:2]]}
 
     # 组装 talk/歌 交替
     segs = []
+    if not isinstance(raw, dict):
+        raw = {}
     if raw.get("open"):
-        segs.append(("talk", str(raw["open"])))
+        segs.append(("talk", str(raw["open"])[:1000]))
     chosen = 0
     for it in (raw.get("items") or [])[:8]:
         if chosen >= 4:
@@ -1073,7 +1303,7 @@ async def make_mixed_episode():
             continue
         u, disp = r
         if (it.get("talk") or "").strip():
-            segs.append(("talk", str(it["talk"]).strip()))
+            segs.append(("talk", str(it["talk"]).strip()[:1000]))
         segs.append(("song", u, disp))
         chosen += 1
 
@@ -1097,10 +1327,13 @@ async def make_mixed_episode():
     fnames = []
     for seg in segs:
         if seg[0] == "talk":
-            fn = f"{key}_{talk_i:02d}.mp3"
+            fn = f"{key}_{uuid.uuid4().hex[:12]}_{talk_i:02d}.mp3"
             talk_i += 1
             fnames.append(fn)
-            tasks.append(tts_to_mp3(seg[1], VOICE_DIR / fn))
+            async def synth_line(text=seg[1], path=VOICE_DIR / fn):
+                async with _tts_concurrency:
+                    return await tts_to_mp3(text, path)
+            tasks.append(synth_line())
         else:
             tasks.append(None)
     if tasks:
@@ -1120,6 +1353,7 @@ async def make_mixed_episode():
     if rec_add:
         recent = (rec_add + recent)[:_RECENT_MAX]
         _save_recent(recent)
+    _cleanup_old_voice()
     text = "\n".join(lines)
     _EPISODE_CACHE.update(t=_tt.time(), text=text)
     return text
@@ -1137,7 +1371,7 @@ def _ncm_song_url(song_id) -> str:
         items = d.get("data") or []
         return (items[0].get("url") or "") if items else ""
     except Exception as e:
-        print("ncm url fail:", e)
+        print("ncm url fail:", type(e).__name__)
         return ""
 
 def _ncm_search(title: str, artist: str = ""):
@@ -1171,7 +1405,7 @@ def _ncm_search(title: str, artist: str = ""):
             s = songs[0]
         return s.get("id"), s.get("name") or title, "/".join(artists_of(s))
     except Exception as e:
-        print("ncm search fail:", e)
+        print("ncm search fail:", type(e).__name__)
         return None
 
 def _ncm_resolve(title: str, artist: str = ""):
@@ -1190,10 +1424,10 @@ async def api_radio_playlist(next_ep: int = 0):
         try:
             text = await make_mixed_episode()
         except Exception as e:
-            print("电台生成异常:", e)
+            print("电台生成异常:", type(e).__name__)
             if _EPISODE_CACHE["text"]:
                 return Response(_EPISODE_CACHE["text"], media_type="text/plain; charset=utf-8")
-            raise HTTPException(502, f"电台生成失败: {e}")
+            raise HTTPException(502, "电台生成失败，请稍后重试")
         return Response(text, media_type="text/plain; charset=utf-8")
     return Response(_EPISODE_CACHE["text"], media_type="text/plain; charset=utf-8")
 
@@ -1203,22 +1437,58 @@ WHISPER_URL = os.getenv("WHISPER_URL", "http://sherpa-asr:8000").rstrip("/")
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
 TALK_IN_DIR = DATA_DIR / "talk_in"
 TALK_IN_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    TALK_IN_DIR.chmod(0o700)
+except OSError:
+    pass
 
 # 简单 WAV 校验/信息: 返回 (sample_rate, channels, data_bytes) 或抛 400
 def _wav_info(raw: bytes):
     if len(raw) < 44 or raw[0:4] != b"RIFF" or raw[8:12] != b"WAVE":
         raise HTTPException(400, "不是 WAV 文件")
-    ch = int.from_bytes(raw[22:24], "little")
-    rate = int.from_bytes(raw[24:28], "little")
-    # 找 data 块
+    audio_format = channels = rate = bits = block_align = None
+    data_bytes = None
     pos = 12
     while pos + 8 <= len(raw):
         cid = raw[pos:pos + 4]
         sz = int.from_bytes(raw[pos + 4:pos + 8], "little")
+        end = pos + 8 + sz
+        if end > len(raw):
+            raise HTTPException(400, "WAV 数据不完整")
+        if cid == b"fmt " and sz >= 16:
+            audio_format = int.from_bytes(raw[pos + 8:pos + 10], "little")
+            channels = int.from_bytes(raw[pos + 10:pos + 12], "little")
+            rate = int.from_bytes(raw[pos + 12:pos + 16], "little")
+            block_align = int.from_bytes(raw[pos + 20:pos + 22], "little")
+            bits = int.from_bytes(raw[pos + 22:pos + 24], "little")
         if cid == b"data":
-            return rate, ch, min(sz, len(raw) - pos - 8)
-        pos += 8 + sz
-    raise HTTPException(400, "WAV 无 data 块")
+            data_bytes = sz
+        pos = end + (sz & 1)
+    if (audio_format, channels, rate, bits, block_align) != (1, 1, 16000, 16, 2):
+        raise HTTPException(400, "需要 16kHz 单声道 PCM16 WAV")
+    if data_bytes is None or data_bytes <= 0 or data_bytes > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "音频大小或时长超限")
+    duration = data_bytes / (16000 * 2)
+    if duration > MAX_AUDIO_SECONDS:
+        raise HTTPException(413, "音频时长超限")
+    return rate, channels, data_bytes
+
+
+async def _read_limited_request(request: Request, limit: int):
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > limit:
+                raise HTTPException(413, "请求体过大")
+        except ValueError:
+            raise HTTPException(400, "无效 Content-Length")
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, "请求体过大")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 def _whisper_transcribe(path: Path, lang: str = "zh") -> str:
     """调 faster-whisper 的 OpenAI 兼容 /v1/audio/transcriptions"""
@@ -1241,46 +1511,50 @@ def _whisper_transcribe(path: Path, lang: str = "zh") -> str:
                                  headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
-            data = json.loads(r.read().decode())
+            body = r.read(PROVIDER_MAX_BYTES + 1)
+            if len(body) > PROVIDER_MAX_BYTES:
+                raise ValueError("whisper response too large")
+            data = json.loads(body.decode())
         return (data.get("text") or "").strip()
     except Exception as e:
-        print("whisper 调用失败:", e)
+        print("whisper 调用失败:", type(e).__name__)
         return ""
 
 @app.post("/api/talk")
 async def api_talk(request: Request):
     """ESP32 语音对讲: 收 16k mono WAV (raw body) -> whisper 转写 -> 主持人回应(TTS) ->
     返回纯文本列表(每行一个绝对 URL: 口播 mp3 + 可选歌曲), 供 EasyInput 顺序播放"""
-    raw = await request.body()
-    if len(raw) < 44 or len(raw) > 4 * 1024 * 1024:
+    raw = await _read_limited_request(request, MAX_AUDIO_BYTES)
+    if len(raw) < 44:
         raise HTTPException(400, "音频大小异常")
     rate, ch, _ = _wav_info(raw)
     if rate != 16000 or ch != 1:
         raise HTTPException(400, f"需要 16kHz 单声道 WAV (收到 {rate}Hz {ch}ch)")
 
-    import time as _time
-    ts = int(_time.time() * 1000)
-    in_path = TALK_IN_DIR / f"t{ts}.wav"
-    in_path.write_bytes(raw)
-
-    text = _whisper_transcribe(in_path)
+    in_path = TALK_IN_DIR / f"t{uuid.uuid4().hex}.wav"
+    _atomic_write_bytes(in_path, raw)
     try:
-        dbg = TALK_IN_DIR / "last.wav"      # 保留最近一次上传供诊断
-        dbg.write_bytes(raw)
-    except Exception:
-        pass
-    try:
-        in_path.unlink()
-    except Exception:
-        pass
+        try:
+            text = await asyncio.wait_for(asyncio.to_thread(_whisper_transcribe, in_path), timeout=120)
+        except (asyncio.TimeoutError, Exception) as e:
+            print("whisper 调用失败:", type(e).__name__)
+            text = ""
+        if TALK_KEEP_DEBUG_AUDIO:
+            _atomic_write_bytes(TALK_IN_DIR / "last.wav", raw)
+    finally:
+        with contextlib.suppress(OSError):
+            in_path.unlink()
 
     final_lines = []
-    library = fetch_library()
+    try:
+        library = await asyncio.wait_for(asyncio.to_thread(fetch_library), timeout=10)
+    except Exception as e:
+        print("曲库读取失败:", type(e).__name__)
+        library = []
     if not text:
         # 识别失败: 固定一句话回应 (不走 LLM, 保证有反馈)
         import time as _tt2
-        ts2 = int(_time.time() * 1000)
-        fname = f"t{ts2}_00.mp3"
+        fname = f"t{int(time.time() * 1000)}_{uuid.uuid4().hex[:12]}_00.mp3"
         if await tts_to_mp3("抱歉，我没有听清，能再说一次吗？", VOICE_DIR / fname):
             final_lines.append(f"{RADIO_BASE}/voice/{fname}")
         else:
@@ -1299,7 +1573,7 @@ async def api_talk(request: Request):
                         f"例如识别到“青天”时，绝不能改成“青花瓷”。尽量原样。\n\n"
                         f"识别文本：{text}\n\n"
                         '输出 JSON: {"fixed":"保守纠正后的原话(不确定就基本照抄)"}')
-            raw_fix = llm_json(fix_user, max_tokens=300)
+            raw_fix = await asyncio.wait_for(asyncio.to_thread(llm_json, fix_user, 300), timeout=30)
             if isinstance(raw_fix, dict):
                 corrected = (raw_fix.get("fixed") or raw_fix.get("text") or "").strip()
             elif isinstance(raw_fix, str):
@@ -1307,12 +1581,12 @@ async def api_talk(request: Request):
             if not corrected:
                 corrected = text
             if corrected != text:
-                print(f"ASR 纠错: {text!r} -> {corrected!r}")
+                print(f"ASR 纠错完成: {len(text)} -> {len(corrected)} 字符")
         except Exception as e:
-            print("ASR 纠错失败(用原文):", e)
+            print("ASR 纠错失败(用原文):", type(e).__name__)
 
         titles = "\n".join(f"- {t}" for t in library[:80])
-        user = (f"听众刚才对你说（语音识别结果，可能仍有同音字误差）：{text}\n\n"
+        user = (f"听众刚才对你说（语音识别结果，可能仍有同音字误差）：{corrected}\n\n"
                 f"请以{HOST_NAME}的身份自然回应，口语化、简短（40~110字）。"
                 f"如果听众是在点歌或暗示想听某首：优先从下方可选歌单里选；"
                 f"歌单里没有的歌曲也可以点，歌名填在 song_title，我们会跨音源检索。"
@@ -1322,11 +1596,13 @@ async def api_talk(request: Request):
                 f"可选歌单(本地):\n{titles}\n\n"
                 '输出 JSON: {"reply":"你要说出口播的一段话","song_title":"推断后的真实歌名(没点歌就空字符串)","artist":"原唱歌手名(听众提到或你推断出就填,否则空字符串)"}')
         try:
-            raw_llm = llm_json(user, max_tokens=500)
+            raw_llm = await asyncio.wait_for(asyncio.to_thread(llm_json, user, 500), timeout=45)
         except Exception as e:
-            print("talk LLM 失败:", e)
+            print("talk LLM 失败:", type(e).__name__)
             raw_llm = {"reply": "嗯嗯，我在听，你接着说。", "song_title": ""}
-        reply = (raw_llm.get("reply") or "").strip() or "嗯嗯，我在听。"
+        if not isinstance(raw_llm, dict):
+            raw_llm = {}
+        reply = str(raw_llm.get("reply") or "").strip()[:1000] or "嗯嗯，我在听。"
         st = str(raw_llm.get("song_title") or "").strip()[:500]
         ar = str(raw_llm.get("artist") or "").strip()[:200]
         verified = None
@@ -1337,8 +1613,8 @@ async def api_talk(request: Request):
             reply = (f"找到《{verified['title']}》的可用音源了，接下来听这首。" if verified
                      else availability_notice(result["status"], st))
         import time as _tt
-        key = f"t{ts}"
-        fname = f"{key}_00.mp3"
+        key = f"t{int(time.time() * 1000)}"
+        fname = f"{key}_{uuid.uuid4().hex[:12]}_00.mp3"
         talk_ok = await tts_to_mp3(reply, VOICE_DIR / fname)
         items2 = []
         if talk_ok:
@@ -1363,16 +1639,29 @@ class VisitReq(BaseModel):
     token: str = ""
 
 @app.post("/api/visits")
-def api_visits(req: VisitReq, response: Response):
+def api_visits(req: VisitReq, response: Response, request: Request):
     """匿名记录一次浏览器当日访问，不保存原始标识或 IP。"""
     token = req.token.strip()
     if not re.fullmatch(r"[A-Za-z0-9._-]{8,128}", token):
         raise HTTPException(422, "访客标识无效")
+    # Visit counting is deliberately cheaper than AI APIs, but still bounded so
+    # one client cannot fill the database with random identifiers.
+    client_key = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip() or (
+        request.client.host if request.client else "unknown")
+    now = time.monotonic()
+    with _api_rate_lock:
+        bucket = _api_rate_buckets.get("visit:" + client_key)
+        if bucket is None or now - bucket[0] >= API_RATE_WINDOW:
+            bucket = [now, 0]
+            _api_rate_buckets["visit:" + client_key] = bucket
+        if bucket[1] >= min(API_RATE_LIMIT * 5, 60):
+            raise HTTPException(429, "访问统计请求过于频繁", headers={"Retry-After": "60"})
+        bucket[1] += 1
     response.headers["Cache-Control"] = "no-store"
     try:
         today, total = record_visit(token)
     except sqlite3.Error as e:
-        print("访问统计失败:", e)
+        print("访问统计失败:", type(e).__name__)
         raise HTTPException(503, "访问统计暂不可用")
     return {"today": today, "total": total}
 

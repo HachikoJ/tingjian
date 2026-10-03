@@ -425,7 +425,7 @@ def _allowed_media_url(url):
     try:
         parts = urllib.parse.urlsplit(url)
         host = (parts.hostname or "").lower()
-        return (parts.scheme in ("https", "http") and not parts.username and not parts.password
+        return (parts.scheme == "https" and not parts.username and not parts.password
                 and parts.port in (None, 80, 443)
                 and any(host == domain or host.endswith("." + domain) for domain in PLAY_CDN_DOMAINS))
     except ValueError:
