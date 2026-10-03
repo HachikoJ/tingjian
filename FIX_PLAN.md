@@ -44,10 +44,10 @@
 
 ### T-06 Docker/Compose 不完整
 
-- 状态：待确认；优先级：P1；工作量：L；依赖：无。
+- 状态：已阻塞；优先级：P1；工作量：L；依赖：无。
 - 问题/定位：`Dockerfile` 只复制 backend；`docker-compose.yml` 只有 radio 且含 `<SERVER_IP>` 占位符，缺 musiclib/TTS/ASR 关系。
 - 修复目标/范围：镜像复制完整运行代码；Compose 使用环境变量、musiclib 服务、healthcheck 和明确内部地址。
-- 验收/验证：`docker compose config`、`docker compose build --no-cache`、`docker compose up -d`、radio/musiclib healthcheck 全部通过。
+- 验收/验证：`docker compose config` 通过；`docker compose build --no-cache` 已尝试但因本机 Docker daemon 未启动而阻塞，未标完成。
 - 待确认：Compose 是否为生产路径；默认按可运行部署文件修复。
 
 ### T-07 外部音频 URL SSRF/无上限
@@ -94,10 +94,10 @@
 
 ### T-13 生产公开 Swagger/OpenAPI
 
-- 状态：进行中；优先级：P2；工作量：S；依赖：T-01。
+- 状态：已完成；优先级：P2；工作量：S；依赖：T-01。
 - 问题/定位：`backend/app.py:FastAPI` 使用默认 docs/openapi，线上 `/docs` 和 `/openapi.json` 可匿名访问。
 - 修复目标/范围：生产关闭，开发保留。
-- 验收/验证：生产配置端点为 404/认证失败，开发配置为 200。
+- 验收/验证：生产配置下 `app.openapi_url`/`app.docs_url` 为 `None`；隔离环境 `tests.test_hardening.InputAndStorageHardening.test_production_docs_are_disabled` 通过。
 
 ### T-14 外部异常详情泄露
 
@@ -173,10 +173,10 @@
 
 ### T-24 依赖不可重复
 
-- 状态：待办；优先级：P2；工作量：S；依赖：T-06。
+- 状态：进行中；优先级：P2；工作量：S；依赖：T-06。
 - 问题/定位：`backend/requirements.txt` 的 aiohttp 使用范围版本。
 - 修复目标/范围：锁定生产依赖、Docker/CI 使用同一锁文件。
-- 验收/验证：干净 venv 按 lock 安装后完整测试通过。
+- 验收/验证：`/tmp/audio-deline-lock` 按 requirements.txt 安装并生成 lock；锁定环境运行 149 个测试全部通过。Docker 使用 lock 的构建仍受 T-06 阻塞。
 
 ### T-25 关键故障场景缺自动化测试
 
