@@ -140,9 +140,11 @@ class InputAndStorageHardening(unittest.TestCase):
     def test_talk_file_names_are_unique_for_same_logical_key(self):
         async def invoke():
             with patch.object(radio, "tts_to_mp3", new=AsyncMock(return_value=True)):
-                first = await radio.segments_to_items([], [{"type": "talk", "text": "a"}], "same")
-                second = await radio.segments_to_items([], [{"type": "talk", "text": "a"}], "same")
-            self.assertNotEqual(first[0]["url"], second[0]["url"])
+                results = await asyncio.gather(*(
+                    radio.segments_to_items([], [{"type": "talk", "text": "a"}], "same")
+                    for _ in range(100)))
+            urls = [items[0]["url"] for items in results]
+            self.assertEqual(len(urls), len(set(urls)))
         asyncio.run(invoke())
 
     def test_talk_uses_corrected_text_in_final_llm_prompt(self):
@@ -190,10 +192,12 @@ class InputAndStorageHardening(unittest.TestCase):
     def test_visit_database_has_daily_distinct_visitor_cap(self):
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "visits.sqlite3"
-            with patch.object(radio, "VISITS_DB", db), patch.object(radio, "VISIT_DAILY_MAX", 1), \
+            with patch.object(radio, "VISITS_DB", db), patch.object(radio, "VISIT_DAILY_MAX", 10), \
                  patch.object(radio, "visit_day", return_value="2026-10-04"):
                 self.assertEqual(radio.record_visit("visitor-a"), (1, 1))
-                self.assertEqual(radio.record_visit("visitor-b"), (1, 1))
+                for index in range(1, 100):
+                    today, total = radio.record_visit(f"visitor-{index}")
+                self.assertEqual((today, total), (10, 10))
 
     def test_voice_cleanup_enforces_file_count(self):
         with tempfile.TemporaryDirectory() as directory:
