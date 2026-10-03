@@ -254,5 +254,6 @@
 - 2026-10-04：隔离锁定环境 `pytest` 为 174 passed，Node 测试为 12 passed，`py_compile`、`git diff --check`、`docker compose config` 通过；Docker build 因 daemon 缺失阻塞。
 - 2026-10-04：requirements.lock 改为 pip-compile 生成的带 hashes 锁定文件；干净 venv 的 `pip install --require-hashes` 和 174 个 Python 测试均通过。
 - 2026-10-04：尝试 `docker desktop start`，约两分钟后仍因 Docker Desktop 未完成启动而取消；Docker socket 仍不存在。
+- 2026-10-04：本轮继续执行基线复核：174 个 Python 测试、12 个 Node 测试、`py_compile`、`git diff --check`、`docker compose config` 均通过；`systemd-analyze` 与 `nginx` 在当前主机不可用，未伪造部署语法验证结果。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
