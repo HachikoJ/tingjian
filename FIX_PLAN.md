@@ -259,5 +259,6 @@
 - 2026-10-04：Docker Desktop CLI 报告已运行但 daemon socket 仍不存在；尝试一次可逆重启并等待约三分钟，重启命令无进展后终止等待，独立 `docker info` 仍退出 1，未执行构建或启动探针。
 - 2026-10-04：目标恢复后的新一轮基线复核：工作区干净；锁定环境 `pytest -q` 为 174 passed，Node 为 12 passed；Docker `docker info` 仍因 daemon socket 不存在退出 1，仓库仍无 ASR 模型文件；T-04/T-20 尚未收到决策。
 - 2026-10-04：第二轮恢复审计发现 Docker Desktop 错误窗口明确报告 `repairing vmnetd configuration` / `configuring privileged port mapping` 的 AppleScript 权限错误；未点击恢复出厂或上传诊断，`docker info` 仍退出 1。T-06/T-25 需要管理员修复 Docker Desktop 后重试。
+- 2026-10-04：第三轮恢复审计仍观察到同一 Docker Desktop 错误窗口和缺失 daemon socket；`docker compose config` 仍通过，未发现 ASR 模型文件。连续三轮恢复审计均未解除 T-06/T-12/T-25 的运行时阻塞。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
