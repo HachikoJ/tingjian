@@ -257,5 +257,6 @@
 - 2026-10-04：本轮继续执行基线复核：174 个 Python 测试、12 个 Node 测试、`py_compile`、`git diff --check`、`docker compose config` 均通过；`systemd-analyze` 与 `nginx` 在当前主机不可用，未伪造部署语法验证结果。
 - 2026-10-04：再次复核锁定环境：`pytest -q` 为 174 passed，`unittest discover` 为 174 tests OK，Node 为 12 passed；`docker info` 仍因 Docker socket 不存在失败，仓库未发现 ASR 模型文件。
 - 2026-10-04：Docker Desktop CLI 报告已运行但 daemon socket 仍不存在；尝试一次可逆重启并等待约三分钟，重启命令无进展后终止等待，独立 `docker info` 仍退出 1，未执行构建或启动探针。
+- 2026-10-04：目标恢复后的新一轮基线复核：工作区干净；锁定环境 `pytest -q` 为 174 passed，Node 为 12 passed；Docker `docker info` 仍因 daemon socket 不存在退出 1，仓库仍无 ASR 模型文件；T-04/T-20 尚未收到决策。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
