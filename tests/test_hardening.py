@@ -120,6 +120,23 @@ class InputAndStorageHardening(unittest.TestCase):
             self.assertEqual(status, 413)
         asyncio.run(invoke())
 
+    def test_limited_reader_rejects_chunked_body_without_content_length(self):
+        async def invoke():
+            messages = [
+                {"type": "http.request", "body": b"a" * 60, "more_body": True},
+                {"type": "http.request", "body": b"b" * 60, "more_body": False},
+            ]
+            async def receive():
+                return messages.pop(0)
+            request = radio.Request({"type": "http", "method": "POST", "path": "/api/talk",
+                                     "raw_path": b"/api/talk", "query_string": b"", "headers": [],
+                                     "client": ("test", 1), "server": ("test", 80), "scheme": "http"}, receive)
+            with patch.object(radio, "MAX_AUDIO_BYTES", 100):
+                with self.assertRaises(radio.HTTPException) as error:
+                    await radio._read_limited_request(request, 100)
+            self.assertEqual(error.exception.status_code, 413)
+        asyncio.run(invoke())
+
     def test_talk_file_names_are_unique_for_same_logical_key(self):
         async def invoke():
             with patch.object(radio, "tts_to_mp3", new=AsyncMock(return_value=True)):
@@ -189,6 +206,17 @@ class InputAndStorageHardening(unittest.TestCase):
                  patch.object(radio, "VOICE_MAX_BYTES", 100):
                 radio._cleanup_old_voice()
             self.assertLessEqual(len(list(voice_dir.glob("*.mp3"))), 2)
+
+    def test_tts_has_an_overall_deadline(self):
+        async def invoke():
+            async def slow(*args, **kwargs):
+                await asyncio.sleep(0.05)
+                return False
+            with patch.object(radio, "TTS_DEADLINE", 0.01), patch.object(radio, "DASHSCOPE_API_KEY", "key"), \
+                 patch.object(radio, "MINIMAX_KEY", ""), patch.object(radio, "qwen_synth", side_effect=slow):
+                result = await radio.tts_to_mp3("测试", Path(tempfile.gettempdir()) / "deadline.mp3")
+            self.assertFalse(result)
+        asyncio.run(invoke())
 
 
 if __name__ == "__main__":
