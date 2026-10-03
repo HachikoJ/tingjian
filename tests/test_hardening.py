@@ -11,6 +11,7 @@ from unittest.mock import patch
 from unittest.mock import AsyncMock
 
 from musiclib import proxy_server as proxy
+from backend import music_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("radio_hardening", ROOT / "backend" / "app.py")
@@ -53,6 +54,10 @@ class InputAndStorageHardening(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     radio._validate_download_url(value)
+
+    def test_music_proxy_rejects_plain_http_media(self):
+        self.assertFalse(proxy._allowed_media_url("http://music.126.net/audio.mp3"))
+        self.assertTrue(proxy._allowed_media_url("https://music.126.net/audio.mp3"))
 
     def test_production_docs_are_disabled(self):
         self.assertIsNone(radio.app.openapi_url)
@@ -210,6 +215,49 @@ class InputAndStorageHardening(unittest.TestCase):
                  patch.object(radio, "VOICE_MAX_BYTES", 100):
                 radio._cleanup_old_voice()
             self.assertLessEqual(len(list(voice_dir.glob("*.mp3"))), 2)
+
+    def test_music_availability_uses_short_stale_cache_during_upstream_failure(self):
+        class BrokenSession:
+            async def __aenter__(self):
+                raise music_sources.aiohttp.ClientError("upstream down")
+            async def __aexit__(self, *args):
+                return False
+
+        async def invoke():
+            with patch.object(music_sources.aiohttp, "ClientSession", return_value=BrokenSession()), \
+                 patch.object(music_sources, "_availability_cache", {"status": "ready", "remaining": 3}), \
+                 patch.object(music_sources, "_availability_cache_at", music_sources.time.monotonic()):
+                return await music_sources.proxy_availability("http://music/availability")
+        result = asyncio.run(invoke())
+        self.assertEqual(result["status"], "ready")
+        self.assertTrue(result["stale"])
+
+    def test_provider_body_limit_stops_chunked_response(self):
+        class Content:
+            async def iter_chunked(self, _size):
+                yield b"x" * 8
+                yield b"y" * 8
+        class Response:
+            content = Content()
+            def raise_for_status(self):
+                return None
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+        class Session:
+            def post(self, *args, **kwargs):
+                return Response()
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+        async def invoke():
+            request = radio.urllib.request.Request("https://provider.test", data=b"{}")
+            with patch.object(radio, "PROVIDER_MAX_BYTES", 10), patch.object(radio.aiohttp, "ClientSession", return_value=Session()):
+                with self.assertRaises(ValueError):
+                    await radio.post_provider(request)
+        asyncio.run(invoke())
 
     def test_tts_has_an_overall_deadline(self):
         async def invoke():
