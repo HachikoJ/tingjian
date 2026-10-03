@@ -1,4 +1,24 @@
 services:
+  asr:
+    profiles: ["asr"]
+    build:
+      context: .
+      dockerfile: asr/Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8000"
+    environment:
+      MODEL_DIR: /models
+      ASR_MAX_AUDIO_BYTES: ${MAX_AUDIO_BYTES:-4194304}
+      ASR_MAX_AUDIO_SECONDS: ${MAX_AUDIO_SECONDS:-120}
+    volumes:
+      - ./models:/models:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   musiclib:
     build:
       context: .
@@ -44,7 +64,7 @@ services:
       NAS_LIST_URL: ${NAS_LIST_URL:-http://musiclib:8001/songs.txt}
       NAS_BASE_URL: ${NAS_BASE_URL:-http://musiclib:8001}
       RADIO_BASE: ${RADIO_BASE:-http://localhost:8100}
-      WHISPER_URL: ${WHISPER_URL:-http://sherpa-asr:8000}
+      WHISPER_URL: ${WHISPER_URL:-http://asr:8000}
       LOCAL_TTS_URL: ${LOCAL_TTS_URL:-}
       HOST_NAME: ${HOST_NAME:-小蓝}
       API_RATE_LIMIT: ${API_RATE_LIMIT:-12}

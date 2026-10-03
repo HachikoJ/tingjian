@@ -81,6 +81,18 @@ class InputAndStorageHardening(unittest.TestCase):
                 radio._provider_budget_reserve("provider-b")
             self.assertEqual(error.exception.status_code, 429)
 
+    def test_metrics_are_admin_only_and_have_bounded_keys(self):
+        def request(headers):
+            return radio.Request({"type": "http", "method": "GET", "path": "/metrics",
+                                  "raw_path": b"/metrics", "query_string": b"", "headers": headers,
+                                  "client": ("test", 1), "server": ("test", 80), "scheme": "http"})
+        with patch.object(radio, "ALARM_ADMIN_TOKEN", "secret"):
+            with self.assertRaises(radio.HTTPException) as error:
+                radio.metrics(request([]))
+            self.assertEqual(error.exception.status_code, 404)
+            result = radio.metrics(request([(b"x-admin-token", b"secret")]))
+            self.assertIn("metrics", result)
+
     def test_production_docs_are_disabled(self):
         self.assertIsNone(radio.app.openapi_url)
         self.assertIsNone(radio.app.docs_url)

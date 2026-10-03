@@ -111,6 +111,7 @@ _api_rate_lock = Lock()
 _api_rate_buckets = {}
 _api_concurrency = asyncio.Semaphore(API_GLOBAL_CONCURRENCY)
 _tts_concurrency = asyncio.Semaphore(max(1, int(os.getenv("TTS_CONCURRENCY", "4"))))
+_metrics = {}
 _COSTLY_PATHS = frozenset({
     "/api/show", "/api/radio/playlist", "/api/talk", "/api/intent",
     "/api/chat", "/api/playback/resolve",
@@ -133,6 +134,7 @@ def _provider_budget_reserve(provider: str):
         conn.execute("INSERT INTO provider_usage(day, provider, calls) VALUES (?, ?, 1) ON CONFLICT(day, provider) DO UPDATE SET calls = calls + 1",
                      (today, provider[:200]))
         conn.commit()
+    _metrics["provider_calls_total"] = _metrics.get("provider_calls_total", 0) + 1
 
 
 def _atomic_write_bytes(path: Path, data: bytes):
@@ -228,6 +230,7 @@ class ConnectedRoute(APIRoute):
                         for key in expired[: max(1, len(expired) // 2)]:
                             _api_rate_buckets.pop(key, None)
                     if bucket[1] >= API_RATE_LIMIT:
+                        _metrics["rate_limited_total"] = _metrics.get("rate_limited_total", 0) + 1
                         retry_after = max(1, int(API_RATE_WINDOW - (now - bucket[0])))
                         return JSONResponse({"detail": "请求过于频繁，请稍后重试"}, status_code=429,
                                             headers={"Retry-After": str(retry_after), "X-Request-ID": request_id})
@@ -241,6 +244,8 @@ class ConnectedRoute(APIRoute):
             if request.url.path not in {"/api/show", "/api/intent", "/api/chat", "/api/playback/resolve"}:
                 response = await handler(request)
                 response.headers["X-Request-ID"] = request_id
+                key = f"requests_total|{request.url.path}|{response.status_code}"
+                _metrics[key] = _metrics.get(key, 0) + 1
                 if acquired:
                     _api_concurrency.release()
                 print(json.dumps({"event": "request", "request_id": request_id,
@@ -257,6 +262,8 @@ class ConnectedRoute(APIRoute):
                     await asyncio.wait({task}, timeout=0.1)
                 response = await task
                 response.headers["X-Request-ID"] = request_id
+                key = f"requests_total|{request.url.path}|{response.status_code}"
+                _metrics[key] = _metrics.get(key, 0) + 1
                 print(json.dumps({"event": "request", "request_id": request_id,
                                   "path": request.url.path, "status": response.status_code,
                                   "duration_ms": round((time.monotonic() - started) * 1000, 1)}, ensure_ascii=False))
@@ -282,6 +289,14 @@ app.router.route_class = ConnectedRoute
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/metrics")
+def metrics(request: Request):
+    supplied = request.headers.get("x-admin-token", "")
+    if not ALARM_ADMIN_TOKEN or not supplied or not secrets.compare_digest(supplied, ALARM_ADMIN_TOKEN):
+        raise HTTPException(404)
+    return {"metrics": dict(_metrics)}
 
 
 # ---------------- 主题与包装 ----------------
@@ -579,6 +594,7 @@ async def tts_to_mp3(text, path):
     try:
         return await asyncio.wait_for(_tts_to_mp3_inner(text, path), timeout=TTS_DEADLINE)
     except asyncio.TimeoutError:
+        _metrics["tts_timeout_total"] = _metrics.get("tts_timeout_total", 0) + 1
         print("TTS 总超时")
         return False
 
@@ -783,7 +799,8 @@ def _cleanup_old_voice():
             total -= size
             files.remove(f)
     except Exception as e:
-        print("cleanup:", e)
+        _metrics["voice_cleanup_error_total"] = _metrics.get("voice_cleanup_error_total", 0) + 1
+        print("cleanup:", type(e).__name__)
 
 async def segments_to_items(library, segments, key, add_song_fallback=True):
     items, talks = [], []
