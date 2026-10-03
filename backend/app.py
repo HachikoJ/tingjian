@@ -118,6 +118,19 @@ _COSTLY_PATHS = frozenset({
 })
 
 
+class TTSProviderFailure(Exception):
+    def __init__(self, message, *, retryable):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def _is_transient_provider_error(exc):
+    status = getattr(exc, "status", None) or getattr(exc, "code", None)
+    if isinstance(status, int):
+        return status in {408, 425, 429} or 500 <= status < 600
+    return isinstance(exc, (TimeoutError, OSError, aiohttp.ClientConnectionError))
+
+
 def _provider_budget_reserve(provider: str):
     """Reserve one external provider call before doing network I/O."""
     if PROVIDER_DAILY_BUDGET <= 0:
@@ -241,7 +254,7 @@ class ConnectedRoute(APIRoute):
                 except asyncio.TimeoutError:
                     return JSONResponse({"detail": "服务繁忙，请稍后重试"}, status_code=429,
                                         headers={"Retry-After": "5", "X-Request-ID": request_id})
-            if request.url.path not in {"/api/show", "/api/intent", "/api/chat", "/api/playback/resolve"}:
+            if request.url.path not in {"/api/show", "/api/intent", "/api/chat", "/api/playback/resolve", "/api/talk"}:
                 response = await handler(request)
                 response.headers["X-Request-ID"] = request_id
                 key = f"requests_total|{request.url.path}|{response.status_code}"
@@ -252,13 +265,20 @@ class ConnectedRoute(APIRoute):
                                   "path": request.url.path, "status": response.status_code,
                                   "duration_ms": round((time.monotonic() - started) * 1000, 1)}, ensure_ascii=False))
                 return response
-            await request.body()
+            if request.url.path != "/api/talk":
+                await request.body()
             task = asyncio.create_task(handler(request))
             try:
+                deadline = time.monotonic() + TALK_DEADLINE if request.url.path == "/api/talk" else None
                 while not task.done():
                     if await request.is_disconnected():
                         task.cancel()
                         return Response(status_code=499)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        task.cancel()
+                        _metrics["request_deadline_total"] = _metrics.get("request_deadline_total", 0) + 1
+                        return JSONResponse({"detail": "请求处理超时，请稍后重试"}, status_code=504,
+                                            headers={"Retry-After": "5", "X-Request-ID": request_id})
                     await asyncio.wait({task}, timeout=0.1)
                 response = await task
                 response.headers["X-Request-ID"] = request_id
@@ -552,13 +572,13 @@ async def qwen_synth(text, path):
             audio_data = await _download_audio(audio["url"])
         else:
             print("Qwen TTS 无音频:", payload.get("code") or "missing output.audio")
-            return False
+            raise TTSProviderFailure("qwen response missing audio", retryable=False)
         normalized_audio = await asyncio.to_thread(normalize_speech, audio_data)
         _atomic_write_bytes(Path(path), normalized_audio)
         return True
     except Exception as e:
         print("Qwen TTS 失败:", type(e).__name__)
-        return False
+        raise TTSProviderFailure("qwen provider failure", retryable=_is_transient_provider_error(e)) from e
 
 
 async def minimax_synth(text, path):
@@ -576,19 +596,24 @@ async def minimax_synth(text, path):
         data = await post_provider(req)
     except Exception as e:
         print("MiniMax 失败:", type(e).__name__)
-        return False
+        raise TTSProviderFailure("minimax provider failure", retryable=_is_transient_provider_error(e)) from e
     try:
         j = json.loads(data.decode("utf-8"))
         if j.get("base_resp", {}).get("status_code") != 0:
-            print("MiniMax 业务错误:", j.get("base_resp")); return False
+            print("MiniMax 业务错误:", j.get("base_resp"))
+            raise TTSProviderFailure("minimax provider rejected request", retryable=False)
         hexaudio = j.get("data", {}).get("audio", "")
         if not hexaudio:
-            print("MiniMax 无 audio:", str(j)[:200]); return False
+            print("MiniMax 无 audio:", str(j)[:200])
+            raise TTSProviderFailure("minimax response missing audio", retryable=False)
         normalized_audio = await asyncio.to_thread(normalize_speech, bytes.fromhex(hexaudio))
         _atomic_write_bytes(Path(path), normalized_audio)
         return True
+    except TTSProviderFailure:
+        raise
     except Exception as e:
-        print("MiniMax 解析失败:", type(e).__name__); return False
+        print("MiniMax 解析失败:", type(e).__name__)
+        raise TTSProviderFailure("minimax response invalid", retryable=False) from e
 
 async def tts_to_mp3(text, path):
     try:
@@ -603,17 +628,27 @@ async def _tts_to_mp3_inner(text, path):
     if LOCAL_TTS_URL and await local_synth(text, str(path)):
         return True
     if DASHSCOPE_API_KEY:
-        # 静默重试最多 3 次 (不通报), 偶发失败/限流可恢复
+        # 只对明确的瞬时错误重试；认证、参数和协议错误立即切换备用渠道。
         for attempt in range(3):
-            if await qwen_synth(text, str(path)):
-                return True
-            await asyncio.sleep(0.4)
+            try:
+                if await qwen_synth(text, str(path)):
+                    return True
+            except TTSProviderFailure as exc:
+                if not exc.retryable:
+                    break
+            if attempt < 2:
+                await asyncio.sleep(0.4)
         print("Qwen TTS 3 次失败, 尝试备用渠道")
     if MINIMAX_KEY:
         for attempt in range(3):
-            if await minimax_synth(text, str(path)):
-                return True
-            await asyncio.sleep(0.4)
+            try:
+                if await minimax_synth(text, str(path)):
+                    return True
+            except TTSProviderFailure as exc:
+                if not exc.retryable:
+                    break
+            if attempt < 2:
+                await asyncio.sleep(0.4)
         print("MiniMax 3 次失败, 尝试备用渠道")
     try:
         import edge_tts

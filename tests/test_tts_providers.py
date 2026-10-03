@@ -54,6 +54,25 @@ class QwenSynthesis(unittest.IsolatedAsyncioTestCase):
 
 
 class TTSRouting(unittest.IsolatedAsyncioTestCase):
+    async def test_non_retryable_provider_failure_skips_duplicate_calls(self):
+        failure = radio.TTSProviderFailure("unauthorized", retryable=False)
+        with patch.object(radio, "DASHSCOPE_API_KEY", "qwen-key"), \
+                patch.object(radio, "MINIMAX_KEY", ""), \
+                patch.object(radio, "qwen_synth", new=AsyncMock(side_effect=failure)) as qwen:
+            ok = await radio.tts_to_mp3("欢迎收听", "/tmp/voice.mp3")
+        self.assertFalse(ok)
+        self.assertEqual(qwen.await_count, 1)
+
+    async def test_retryable_provider_failure_is_bounded_to_three_attempts(self):
+        failure = radio.TTSProviderFailure("temporary", retryable=True)
+        with patch.object(radio, "DASHSCOPE_API_KEY", "qwen-key"), \
+                patch.object(radio, "MINIMAX_KEY", ""), \
+                patch.object(radio, "qwen_synth", new=AsyncMock(side_effect=failure)) as qwen, \
+                patch.object(radio.asyncio, "sleep", new=AsyncMock()):
+            ok = await radio.tts_to_mp3("欢迎收听", "/tmp/voice.mp3")
+        self.assertFalse(ok)
+        self.assertEqual(qwen.await_count, 3)
+
     async def test_local_tts_precedes_cloud_providers(self):
         with patch.object(radio, "LOCAL_TTS_URL", "http://127.0.0.1:8101"), \
                 patch.object(radio, "local_synth", new=AsyncMock(return_value=True)) as local, \
