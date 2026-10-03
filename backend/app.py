@@ -87,6 +87,7 @@ except OSError:
 MAX_AUDIO_BYTES = max(64 * 1024, int(os.getenv("MAX_AUDIO_BYTES", str(4 * 1024 * 1024))))
 MAX_AUDIO_SECONDS = max(1, int(os.getenv("MAX_AUDIO_SECONDS", "120")))
 TALK_KEEP_DEBUG_AUDIO = os.getenv("TALK_KEEP_DEBUG_AUDIO", "0").lower() in {"1", "true", "yes"}
+TALK_DEBUG_RETENTION_SECONDS = max(60, int(os.getenv("TALK_DEBUG_RETENTION_SECONDS", "86400")))
 VOICE_MAX_FILES = max(40, int(os.getenv("VOICE_MAX_FILES", "200")))
 VOICE_MAX_BYTES = max(16 * 1024 * 1024, int(os.getenv("VOICE_MAX_BYTES", str(512 * 1024 * 1024))))
 DISK_WARN_FREE_BYTES = max(0, int(os.getenv("DISK_WARN_FREE_BYTES", str(1024 * 1024 * 1024))))
@@ -886,6 +887,19 @@ def _cleanup_old_voice():
         print("cleanup:", type(e).__name__)
 
 
+def _cleanup_debug_audio():
+    cutoff = time.time() - TALK_DEBUG_RETENTION_SECONDS
+    try:
+        for path in TALK_IN_DIR.glob("debug_*.wav"):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                _metrics["debug_audio_cleanup_error_total"] = _metrics.get("debug_audio_cleanup_error_total", 0) + 1
+    except OSError:
+        _metrics["debug_audio_cleanup_error_total"] = _metrics.get("debug_audio_cleanup_error_total", 0) + 1
+
+
 def _check_disk_space():
     """Emit one bounded alert per storage state transition and return that state."""
     global _disk_alert_state
@@ -1670,7 +1684,8 @@ async def api_talk(request: Request):
             print("whisper 调用失败:", type(e).__name__)
             text = ""
         if TALK_KEEP_DEBUG_AUDIO:
-            _atomic_write_bytes(TALK_IN_DIR / "last.wav", raw)
+            _cleanup_debug_audio()
+            _atomic_write_bytes(TALK_IN_DIR / f"debug_{uuid.uuid4().hex}.wav", raw)
     finally:
         with contextlib.suppress(OSError):
             in_path.unlink()

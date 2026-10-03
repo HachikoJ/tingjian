@@ -418,6 +418,22 @@ class InputAndStorageHardening(unittest.TestCase):
                     await radio.post_provider(request)
         asyncio.run(invoke())
 
+    def test_debug_audio_cleanup_enforces_retention_and_uses_private_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            debug_dir = Path(directory)
+            expired = debug_dir / "debug_expired.wav"
+            current = debug_dir / "debug_current.wav"
+            expired.write_bytes(b"old")
+            current.write_bytes(b"new")
+            import time
+            old_time = time.time() - 20
+            os.utime(expired, (old_time, old_time))
+            with patch.object(radio, "TALK_IN_DIR", debug_dir), \
+                 patch.object(radio, "TALK_DEBUG_RETENTION_SECONDS", 10):
+                radio._cleanup_debug_audio()
+            self.assertFalse(expired.exists())
+            self.assertTrue(current.exists())
+
     def test_tts_has_an_overall_deadline(self):
         async def invoke():
             async def slow(*args, **kwargs):
