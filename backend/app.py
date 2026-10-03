@@ -1106,6 +1106,12 @@ class AlarmReq(BaseModel):
     enabled: bool = False
     time: str = "07:30"
 
+
+class TalkLLMResponse(BaseModel):
+    reply: str = Field(default="", max_length=1000)
+    song_title: str = Field(default="", max_length=500)
+    artist: str = Field(default="", max_length=200)
+
 @app.get("/api/alarm")
 def api_alarm_get():
     a = read_alarm()
@@ -1600,11 +1606,14 @@ async def api_talk(request: Request):
         except Exception as e:
             print("talk LLM 失败:", type(e).__name__)
             raw_llm = {"reply": "嗯嗯，我在听，你接着说。", "song_title": ""}
-        if not isinstance(raw_llm, dict):
-            raw_llm = {}
-        reply = str(raw_llm.get("reply") or "").strip()[:1000] or "嗯嗯，我在听。"
-        st = str(raw_llm.get("song_title") or "").strip()[:500]
-        ar = str(raw_llm.get("artist") or "").strip()[:200]
+        try:
+            parsed_llm = TalkLLMResponse.model_validate(raw_llm if isinstance(raw_llm, dict) else {})
+        except Exception:
+            print("talk LLM schema 无效")
+            parsed_llm = TalkLLMResponse()
+        reply = parsed_llm.reply.strip() or "嗯嗯，我在听。"
+        st = parsed_llm.song_title.strip()
+        ar = parsed_llm.artist.strip()
         verified = None
         if st:
             hit = catalog_match(library, st, ar)

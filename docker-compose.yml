@@ -9,6 +9,7 @@ services:
     environment:
       PLAYLIST: /srv/musiclib/playlist.tsv
       GD_QUOTA_DB: /data/gd-quota.sqlite3
+      ALLOW_FULL_LYRICS: ${ALLOW_FULL_LYRICS:-0}
     volumes:
       - ./musiclib:/srv/musiclib:ro
       - ./data/musiclib:/data

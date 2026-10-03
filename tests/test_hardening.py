@@ -5,8 +5,11 @@ import os
 import tempfile
 import unittest
 import wave
+import asyncio
 from pathlib import Path
 from unittest.mock import patch
+
+from musiclib import proxy_server as proxy
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("radio_hardening", ROOT / "backend" / "app.py")
@@ -53,6 +56,23 @@ class InputAndStorageHardening(unittest.TestCase):
     def test_production_docs_are_disabled(self):
         self.assertIsNone(radio.app.openapi_url)
         self.assertIsNone(radio.app.docs_url)
+
+    def test_talk_schema_rejects_non_object_and_limits_text(self):
+        self.assertEqual(radio.TalkLLMResponse.model_validate({}).reply, "")
+        with self.assertRaises(Exception):
+            radio.TalkLLMResponse.model_validate([])
+        with self.assertRaises(Exception):
+            radio.TalkLLMResponse.model_validate({"reply": "x" * 1001})
+
+    def test_lyrics_can_be_disabled_by_source_policy(self):
+        async def run():
+            request = proxy.Request({"type": "http", "method": "GET", "path": "/lyrics/netease/1",
+                                     "headers": [], "query_string": b"", "client": ("127.0.0.1", 1),
+                                     "server": ("test", 80), "scheme": "http"})
+            with patch.object(proxy, "ALLOW_FULL_LYRICS", False):
+                response = await proxy.lyrics_route("netease", "1", request)
+            self.assertEqual(response.status_code, 451)
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

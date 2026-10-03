@@ -4,9 +4,14 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 
 import zhconv
 import aiohttp
+
+_availability_cache = None
+_availability_cache_at = 0.0
+AVAILABILITY_CACHE_TTL = 30.0
 
 SOURCES = frozenset(("netease", "tencent", "kuwo", "tidal", "qobuz", "joox",
                      "bilibili", "apple", "ytmusic", "spotify"))
@@ -91,6 +96,7 @@ async def resolve_song_async(list_url, song, exclude=()):
 
 
 async def proxy_availability(list_url):
+    global _availability_cache, _availability_cache_at
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as client:
             async with client.get(urllib.parse.urljoin(list_url, "availability")) as response:
@@ -98,8 +104,12 @@ async def proxy_availability(list_url):
                 data = await response.json()
                 if data.get("status") not in ("ready", "limited"):
                     raise ValueError("invalid quota status")
+                _availability_cache = dict(data)
+                _availability_cache_at = time.monotonic()
                 return data
     except (aiohttp.ClientError, OSError, ValueError, TypeError):
+        if _availability_cache and time.monotonic() - _availability_cache_at <= AVAILABILITY_CACHE_TTL:
+            return {**_availability_cache, "stale": True}
         return {"status": "temporary", "retry_after": 30, "remaining": 0}
 
 

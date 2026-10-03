@@ -9,6 +9,7 @@ from email.utils import parsedate_to_datetime
 from functools import partial
 import json
 import math
+import os
 import re
 import sqlite3
 import time
@@ -72,6 +73,7 @@ _emergency_cooldown_until = 0
 _unsupported = {}
 _request_cancel = ContextVar("request_cancel", default=None)
 RESOLVE_BUDGET = 44
+ALLOW_FULL_LYRICS = os.getenv("ALLOW_FULL_LYRICS", "1").lower() in {"1", "true", "yes"}
 
 
 class ResolveFailure(Exception):
@@ -729,6 +731,9 @@ async def resolve_route(payload: ResolveRequest, request: Request):
 
 @app.get("/lyrics/{source}/{song_id}.json")
 async def lyrics_route(source: str, song_id: str, request: Request, title: str = "", artist: str = ""):
+    if not ALLOW_FULL_LYRICS:
+        return Response(status_code=451, content="lyrics disabled by source policy",
+                        headers={"Cache-Control": "no-store"})
     return await _run_for_request(request, partial(lyrics, source, song_id, title, artist))
 
 
