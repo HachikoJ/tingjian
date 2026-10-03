@@ -1271,48 +1271,59 @@ NCM_COOKIE_FILE = DATA_DIR / "ncm_cookie.txt"
 # 网易云登录 cookie (VIP): 请求 /song/url 必须带, 否则返回 30~45s 试听片段.
 # ncm_cookie.txt 是 curl 格式 jar, 需解析成 "k=v; k2=v2" 再作 Cookie header.
 _ncm_cookie_cache = None
-def _ncm_cookie_headers():
+def _ncm_cookie_headers(target_url=None):
     global _ncm_cookie_cache
-    if _ncm_cookie_cache is None:
-        try:
-            pairs = []
-            target_host = (urllib.parse.urlsplit(NCM_API).hostname or "").lower()
-            allowed_domains = {target_host, "music.163.com", ".music.163.com"}
-            allowed_domains.update(x.strip().lower() for x in os.getenv("NCM_COOKIE_ALLOWED_DOMAINS", "").split(",") if x.strip())
-            now = int(time.time())
-            for ln in NCM_COOKIE_FILE.read_text("utf-8", errors="ignore").splitlines():
-                ln = ln.strip()
-                if not ln or ln.startswith("#"):
+    target_url = target_url or NCM_API
+    target_parts = urllib.parse.urlsplit(target_url)
+    cache_key = (target_parts.scheme, (target_parts.hostname or "").lower(), target_parts.path or "/")
+    if isinstance(_ncm_cookie_cache, dict) and cache_key in _ncm_cookie_cache:
+        value = _ncm_cookie_cache[cache_key]
+        return {"Cookie": value} if value else {}
+    if not isinstance(_ncm_cookie_cache, dict):
+        _ncm_cookie_cache = {}
+    try:
+        pairs = []
+        target_host = (target_parts.hostname or "").lower()
+        target_path = target_parts.path or "/"
+        allowed_domains = {target_host, "music.163.com", ".music.163.com"}
+        allowed_domains.update(x.strip().lower() for x in os.getenv("NCM_COOKIE_ALLOWED_DOMAINS", "").split(",") if x.strip())
+        now = int(time.time())
+        for ln in NCM_COOKIE_FILE.read_text("utf-8", errors="ignore").splitlines():
+            ln = ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            parts = ln.split("\t")
+            # jar 行: domain flag path secure expiry name value
+            if len(parts) >= 7:
+                domain = parts[0].lower()
+                path = parts[2] or "/"
+                secure = parts[3].upper() == "TRUE"
+                try:
+                    expiry = int(parts[4])
+                except ValueError:
+                    expiry = 0
+                if not any(domain == allowed or domain.endswith("." + allowed.lstrip("."))
+                           for allowed in allowed_domains if allowed):
                     continue
-                parts = ln.split("\t")
-                # jar 行: domain flag path secure expiry name value
-                if len(parts) >= 7:
-                    domain = parts[0].lower()
-                    path = parts[2] or "/"
-                    secure = parts[3].upper() == "TRUE"
-                    try:
-                        expiry = int(parts[4])
-                    except ValueError:
-                        expiry = 0
-                    if not any(domain == allowed or domain.endswith("." + allowed.lstrip("."))
-                               for allowed in allowed_domains if allowed):
+                if expiry and expiry <= now:
+                    continue
+                if not path.startswith("/"):
+                    continue
+                if not (target_path == path or target_path.startswith(path.rstrip("/") + "/")):
+                    continue
+                if secure and target_parts.scheme != "https":
+                    # The local proxy may still require this cookie; it is sent only
+                    # to the explicitly configured NCM host, never to arbitrary URLs.
+                    if target_host not in {"127.0.0.1", "localhost", "::1"}:
                         continue
-                    if expiry and expiry <= now:
-                        continue
-                    if not path.startswith("/"):
-                        continue
-                    if secure and urllib.parse.urlsplit(NCM_API).scheme != "https":
-                        # The local proxy may still require this cookie; it is sent only
-                        # to the explicitly configured NCM host, never to arbitrary URLs.
-                        if target_host not in {"127.0.0.1", "localhost", "::1"}:
-                            continue
-                    name, value = parts[5].strip(), parts[6].strip()
-                    if name and "\r" not in value and "\n" not in value:
-                        pairs.append(f"{name}={value}")
-            _ncm_cookie_cache = "; ".join(pairs)
-        except Exception:
-            _ncm_cookie_cache = ""
-    return {"Cookie": _ncm_cookie_cache} if _ncm_cookie_cache else {}
+                name, value = parts[5].strip(), parts[6].strip()
+                if name and "\r" not in value and "\n" not in value:
+                    pairs.append(f"{name}={value}")
+        _ncm_cookie_cache[cache_key] = "; ".join(pairs)
+    except Exception:
+        _ncm_cookie_cache[cache_key] = ""
+    value = _ncm_cookie_cache.get(cache_key, "") if isinstance(_ncm_cookie_cache, dict) else ""
+    return {"Cookie": value} if value else {}
 
 def _load_liked():
     """网易云'喜欢的音乐'池: [{id,title,artist}...], 文件缺失/异常返回 []"""
@@ -1508,7 +1519,7 @@ def _ncm_song_url(song_id) -> str:
     try:
         req = urllib.request.Request(
             f"{NCM_API}/song/url/v1?id={song_id}&level=standard",
-            headers=_ncm_cookie_headers())
+            headers=_ncm_cookie_headers(f"{NCM_API}/song/url/v1"))
         with urllib.request.urlopen(req, timeout=20) as r:
             d = json.loads(r.read().decode())
         items = d.get("data") or []
@@ -1524,8 +1535,8 @@ def _ncm_search(title: str, artist: str = ""):
     try:
         kw = f"{title} {artist}".strip() if artist else title
         q = _up.quote(kw)
-        req = urllib.request.Request(f"{NCM_API}/search?keywords={q}&limit=10",
-                                     headers=_ncm_cookie_headers())
+        search_url = f"{NCM_API}/search?keywords={q}&limit=10"
+        req = urllib.request.Request(search_url, headers=_ncm_cookie_headers(search_url))
         with urllib.request.urlopen(req, timeout=20) as r:
             d = json.loads(r.read().decode())
         songs = (d.get("result") or {}).get("songs") or []

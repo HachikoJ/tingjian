@@ -342,12 +342,16 @@ class InputAndStorageHardening(unittest.TestCase):
             cookie_file = Path(directory) / "cookies.txt"
             cookie_file.write_text(
                 "music.163.com\tTRUE\t/\tFALSE\t0\tok\tvalue\n"
+                "music.163.com\tTRUE\t/song\tFALSE\t0\tsong\tvalue\n"
+                "music.163.com\tTRUE\t/private\tFALSE\t0\tprivate\tvalue\n"
                 "evil.example\tTRUE\t/\tFALSE\t0\tbad\tsecret\n"
                 f"music.163.com\tTRUE\t/\tFALSE\t{int(time.time()) - 1}\told\tgone\n"
             )
             with patch.object(radio, "NCM_COOKIE_FILE", cookie_file), patch.object(radio, "_ncm_cookie_cache", None):
-                headers = radio._ncm_cookie_headers()
-        self.assertEqual(headers, {"Cookie": "ok=value"})
+                headers = radio._ncm_cookie_headers("https://music.163.com/song/url")
+                search_headers = radio._ncm_cookie_headers("https://music.163.com/search")
+        self.assertEqual(headers, {"Cookie": "ok=value; song=value"})
+        self.assertEqual(search_headers, {"Cookie": "ok=value"})
 
     def test_visit_database_has_daily_distinct_visitor_cap(self):
         with tempfile.TemporaryDirectory() as directory:

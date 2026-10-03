@@ -225,7 +225,7 @@
 | T-15 | `test_atomic_write_never_leaves_target_without_complete_content`；JSON、Qwen/MiniMax/本地 TTS 和 edge-tts 音频均先写临时文件，再 fsync + rename；alarm/recent 同样原子写入。 | 通过单元验证。 |
 | T-16 | `test_alarm_write_requires_admin_token_by_default`；未授权 403，授权写入原子 JSON。 | 按“默认关闭公共写入”完成；产品是否继续提供 alarm 仍需确认。 |
 | T-17 | `/api/visits` 下发并验证 `tingjian_visitor` 签名 cookie；前端契约测试验证 cookie 跨请求/跨日幂等，随机身份仍受每日上限限制。 | 通过。 |
-| T-18 | `test_ncm_cookie_jar_filters_domain_and_expiry` 覆盖 domain/path/expiry/secure。 | 通过。 |
+| T-18 | `test_ncm_cookie_jar_filters_domain_and_expiry` 覆盖 domain、路径匹配、expiry、secure；不同 NCM endpoint 使用独立路径缓存。 | 通过。 |
 | T-19 | `test_music_availability_uses_short_stale_cache_during_upstream_failure`；上游失败返回稳定维护状态，短 TTL 缓存可用。 | 通过代码/回归测试；线上探针需部署后复核。 |
 | T-20 | Compose 默认 `ALLOW_FULL_LYRICS=0`，`test_lyrics_can_be_disabled_by_source_policy` 返回 451。 | 保留“待确认”，授权/条款结论未由项目负责人给出。 |
 | T-21 | `test_provider_body_limit_stops_chunked_response` 覆盖无 Content-Length 的超大响应。 | 通过。 |
