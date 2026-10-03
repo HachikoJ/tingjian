@@ -209,7 +209,7 @@
 | 任务 | 当前证据 | 结果 |
 | --- | --- | --- |
 | T-01 | `/tmp/audio-deline-lock/bin/python -m pytest -q`；`tests/test_hardening.py` 覆盖 429、全局并发槽位和 SQLite provider budget。 | 通过；配置和管理员凭证仍需按部署环境填写。 |
-| T-02 | `test_talk_whisper_blocking_call_runs_outside_event_loop`；`api/talk` 外部调用使用 `asyncio.to_thread`，路由 deadline 已加入。 | 通过代码/回归测试。 |
+| T-02 | `test_talk_whisper_blocking_call_runs_outside_event_loop`、`test_mixed_episode_has_an_overall_deadline`；`api/talk` 和混合电台外部调用使用 `asyncio.to_thread`，两条链路均有整体 deadline。 | 通过代码/回归测试。 |
 | T-03 | `test_talk_rejects_body_before_buffering_when_content_length_exceeds_limit`、`test_limited_reader_rejects_chunked_body_without_content_length`；Nginx 上传限制为 4m。 | 通过。 |
 | T-04 | `test_talk_uses_corrected_text_in_final_llm_prompt` 路径验证默认不写 `last.wav`；日志仅记录长度。 | 保留“待确认”，等待产品确认诊断保留时长。 |
 | T-05 | `test_voice_cleanup_enforces_file_count`；清理失败计数写入 metrics；磁盘 critical 状态拒绝新的 TTS 写入。 | 通过。 |

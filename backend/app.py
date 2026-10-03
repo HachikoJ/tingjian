@@ -102,6 +102,7 @@ VISIT_COOKIE = "tingjian_visitor"
 VISIT_SECRET = os.getenv("VISIT_SECRET", "").strip() or secrets.token_hex(32)
 TALK_DEADLINE = max(5.0, float(os.getenv("TALK_DEADLINE", "150")))
 TTS_DEADLINE = max(5.0, float(os.getenv("TTS_DEADLINE", "180")))
+MIXED_EPISODE_DEADLINE = max(10.0, float(os.getenv("MIXED_EPISODE_DEADLINE", "180")))
 ALARM_ADMIN_TOKEN = os.getenv("ALARM_ADMIN_TOKEN", "").strip()
 ALARM_PUBLIC_WRITE = os.getenv("ALARM_PUBLIC_WRITE", "0").lower() in {"1", "true", "yes"}
 _audio_download_domains = tuple(
@@ -1362,6 +1363,14 @@ def _resolve_candidate(local_lib, liked, kind, obj):
     return None
 
 async def make_mixed_episode():
+    try:
+        return await asyncio.wait_for(_make_mixed_episode_inner(), timeout=MIXED_EPISODE_DEADLINE)
+    except asyncio.TimeoutError as exc:
+        _metrics["episode_deadline_total"] = _metrics.get("episode_deadline_total", 0) + 1
+        raise HTTPException(504, "电台生成超时，请稍后重试", headers={"Retry-After": "5"}) from exc
+
+
+async def _make_mixed_episode_inner():
     """生成一期连续电台: 混合本地+网易云 liked, 返回纯文本行 (口播mp3 与 歌URL 交替)"""
     import time as _tt
     library = await asyncio.wait_for(asyncio.to_thread(fetch_library), timeout=10)

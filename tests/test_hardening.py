@@ -392,6 +392,17 @@ class InputAndStorageHardening(unittest.TestCase):
             self.assertFalse(result)
         asyncio.run(invoke())
 
+    def test_mixed_episode_has_an_overall_deadline(self):
+        async def slow_episode():
+            await asyncio.sleep(0.05)
+        async def invoke():
+            with patch.object(radio, "MIXED_EPISODE_DEADLINE", 0.01), \
+                 patch.object(radio, "_make_mixed_episode_inner", new=slow_episode):
+                with self.assertRaises(radio.HTTPException) as error:
+                    await radio.make_mixed_episode()
+            self.assertEqual(error.exception.status_code, 504)
+        asyncio.run(invoke())
+
     def test_critical_disk_state_rejects_new_tts_and_emits_bounded_alert(self):
         async def invoke():
             with patch.object(radio, "DISK_CRITICAL_FREE_BYTES", 100), \
