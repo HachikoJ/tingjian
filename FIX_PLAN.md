@@ -231,8 +231,8 @@
 | T-21 | `test_provider_body_limit_stops_chunked_response` 覆盖无 Content-Length 的超大响应。 | 通过。 |
 | T-22 | talk schema、mixed episode 字符/数组截断和 provider body 限制测试通过。 | 通过。 |
 | T-23 | `test_music_proxy_rejects_plain_http_media`；HTTP 和不安全来源不再接受。 | 通过。 |
-| T-24 | `/tmp/audio-deline-lock` 干净 venv 使用锁定依赖；`python -m pytest -q` 为 171 passed。 | 通过锁定环境；Docker 构建随 T-06 阻塞。 |
-| T-25 | Python `unittest` 171 tests OK；`python -m pytest -q` 为 `171 passed`；Node `node --test tests/*.test.mjs` 为 12 passed；Compose config 通过。 | 阻塞：Docker build/启动探针缺失。 |
+| T-24 | `/tmp/audio-deline-lock` 干净 venv 使用锁定依赖；`python -m pytest -q` 为 173 passed。 | 通过锁定环境；Docker 构建随 T-06 阻塞。 |
+| T-25 | Python `unittest` 173 tests OK；`python -m pytest -q` 为 `173 passed`；Node `node --test tests/*.test.mjs` 为 12 passed；Compose config 通过。 | 阻塞：Docker build/启动探针缺失。 |
 | T-26 | 请求日志包含 `request_id`、path、status、duration；管理员保护的 `/metrics`；磁盘 warn/critical 状态转换产生有界结构化告警，critical 状态拒绝新 TTS；`test_critical_disk_state_rejects_new_tts_and_emits_bounded_alert` 通过。 | 通过代码和回归测试；外部监控平台接入不属于本轮范围。 |
 
 ### 当前阻塞与待确认
@@ -251,6 +251,6 @@
 
 - 2026-10-03：基线记录完成；系统 Python 缺少运行依赖，隔离 venv 中原有 142 测试通过。
 - 2026-10-04：完成阶段 1～3 的代码修复和回归测试；补齐 TTS 非瞬时错误不重试及 `/api/talk` 总 deadline。
-- 2026-10-04：隔离锁定环境 `pytest` 为 171 passed，Node 测试为 12 passed，`py_compile`、`git diff --check`、`docker compose config` 通过；Docker build 因 daemon 缺失阻塞。
+- 2026-10-04：隔离锁定环境 `pytest` 为 173 passed，Node 测试为 12 passed，`py_compile`、`git diff --check`、`docker compose config` 通过；Docker build 因 daemon 缺失阻塞。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
