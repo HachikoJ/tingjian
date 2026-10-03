@@ -1,22 +1,58 @@
 services:
+  musiclib:
+    build:
+      context: .
+      dockerfile: musiclib/Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8001"
+    environment:
+      PLAYLIST: /srv/musiclib/playlist.tsv
+      GD_QUOTA_DB: /data/gd-quota.sqlite3
+    volumes:
+      - ./musiclib:/srv/musiclib:ro
+      - ./data/musiclib:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/_health', timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   radio:
-    build: .
-    container_name: ai-radio
+    build:
+      context: .
+      dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      - "8100:8000"
+      - "${RADIO_PORT:-8100}:8000"
+    depends_on:
+      musiclib:
+        condition: service_healthy
     environment:
-      DEEPSEEK_KEY: ""            # 填入 Command Code key 后重启生效
-      DEEPSEEK_BASE: "https://api.commandcode.ai/provider/v1"
-      DEEPSEEK_MODEL: "deepseek/deepseek-v4.1-flash"
-      DASHSCOPE_API_KEY: ""       # 百炼 Qwen-TTS key
-      DASHSCOPE_BASE: "https://dashscope.aliyuncs.com/api/v1"
-      QWEN_TTS_MODEL: "qwen3-tts-instruct-flash"
-      QWEN_TTS_VOICE: "Cherry"
-      QWEN_TTS_INSTRUCTIONS: "温暖亲切、自然松弛，中速，吐字清晰，像真实电台主持人"
-      NAS_LIST_URL: "http://<SERVER_IP>:8001/songs.txt"
-      NAS_BASE_URL: "http://<SERVER_IP>:8001"
-      HOST_NAME: "小蓝"
+      APP_ENV: ${APP_ENV:-production}
+      DATA_DIR: /data
+      DEEPSEEK_KEY: ${DEEPSEEK_KEY:-}
+      DEEPSEEK_BASE: ${DEEPSEEK_BASE:-https://api.commandcode.ai/provider/v1}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek/deepseek-v4.1-flash}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_BASE: ${DASHSCOPE_BASE:-https://dashscope.aliyuncs.com/api/v1}
+      QWEN_TTS_MODEL: ${QWEN_TTS_MODEL:-qwen3-tts-instruct-flash}
+      QWEN_TTS_VOICE: ${QWEN_TTS_VOICE:-Cherry}
+      MINIMAX_KEY: ${MINIMAX_KEY:-}
+      MINIMAX_BASE: ${MINIMAX_BASE:-https://api.minimaxi.com}
+      NAS_LIST_URL: ${NAS_LIST_URL:-http://musiclib:8001/songs.txt}
+      NAS_BASE_URL: ${NAS_BASE_URL:-http://musiclib:8001}
+      RADIO_BASE: ${RADIO_BASE:-http://localhost:8100}
+      WHISPER_URL: ${WHISPER_URL:-http://sherpa-asr:8000}
+      LOCAL_TTS_URL: ${LOCAL_TTS_URL:-}
+      HOST_NAME: ${HOST_NAME:-小蓝}
+      API_RATE_LIMIT: ${API_RATE_LIMIT:-12}
+      API_GLOBAL_CONCURRENCY: ${API_GLOBAL_CONCURRENCY:-8}
+      PROVIDER_DAILY_BUDGET: ${PROVIDER_DAILY_BUDGET:-5000}
     volumes:
-      - ./backend:/srv          # 代码热挂载, 改代码重启即生效
-      - ./data:/data
+      - ./data/radio:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

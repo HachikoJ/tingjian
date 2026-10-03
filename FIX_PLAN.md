@@ -1,0 +1,212 @@
+# 听间生产修复计划
+
+本文件是本轮审查的执行清单。任务只有在代码修改和对应验收命令都通过后才能标记为“已完成”。当前工作区执行前基线：`git status --short --branch` 为 `main...origin/main` 且无改动；`python3 -m py_compile backend/app.py musiclib/proxy_server.py musiclib/resolve_multi.py tts/engine.py tts/server.py asr/server.py` 通过；`git diff --check` 通过；系统 Python 因未安装 FastAPI/zhconv 导入失败；临时隔离环境安装 `backend/requirements.txt` 后原有 142 个测试全部通过。
+
+状态：待办、进行中、已完成、已阻塞、待确认。优先级：P0（远程滥用/严重成本/数据泄露/整体不可用）、P1（生产安全或核心正确性）、P2（可靠性/维护性）、P3（工程卫生）。
+
+## 任务清单
+
+### T-01 未认证、无预算的高成本 API
+
+- 状态：进行中；优先级：P0；工作量：L；依赖：无。
+- 问题/证据/定位：`backend/app.py` 的 `/api/show`、`/api/radio/playlist`、`/api/talk`、`/api/intent`、`/api/chat`、`/api/playback/resolve` 会触发 LLM/TTS/ASR/歌曲解析；Nginx 仅有单 IP 限流。
+- 修复目标/范围：统一按 IP/客户端、全局并发和 provider 每日预算保护高成本入口，超限返回 `429` 和 `Retry-After`，健康检查不受影响。
+- 验收/验证：同一客户端超过配置阈值收到 `429`；并发数不超过配置；预算耗尽不再发外部请求；运行 `pytest -q` 并进行并发 API 探针。
+
+### T-02 async 路由同步阻塞
+
+- 状态：进行中；优先级：P1；工作量：M；依赖：T-01。
+- 问题/定位：`backend/app.py` 的 `_whisper_transcribe`、`/api/talk`、`make_mixed_episode` 直接执行同步 I/O/LLM。
+- 修复目标/范围：将阻塞调用放入受控线程并增加 deadline。
+- 验收/验证：mock provider `sleep(10)` 时健康检查仍响应；超时在 deadline 内结束；`pytest -q`。
+
+### T-03 上传和 ASR 无流式上限
+
+- 状态：进行中；优先级：P1；工作量：M；依赖：T-01。
+- 问题/定位：`backend/app.py:api_talk` 先 `request.body()`；`asr/server.py:transcribe` 无上限读取；Nginx 为 10m。
+- 修复目标/范围：Content-Length 预检、未知长度流式读取、统一字节/时长上限、Nginx 4m。
+- 验收/验证：固定长度和 chunked 超限均返回 `413`；合法 WAV 仍可识别；内存不随超限体完整增长。
+
+### T-04 原始语音和转写文本保留策略
+
+- 状态：待确认；优先级：P1；工作量：M；依赖：T-03。
+- 问题/定位：`backend/app.py` 的 `TALK_IN_DIR`、`api_talk` 写 `last.wav`；`asr/server.py` 曾打印完整转写。
+- 修复目标/范围：默认不保留原始音频，诊断模式短 TTL，日志脱敏，目录 0700。
+- 验收/验证：正常 `/api/talk` 后无 `last.wav`；日志无完整转写；诊断文件可过期且不可静态访问。
+- 待确认：是否必须保留最近一次音频；默认按“不保留、诊断可选”执行。
+
+### T-05 语音清理不覆盖所有入口
+
+- 状态：进行中；优先级：P1；工作量：M；依赖：T-04。
+- 问题/定位：`_cleanup_old_voice` 只在 `segments_to_items` 触发，`/api/talk` 和混合电台可能绕过。
+- 修复目标/范围：按文件数和总字节数清理，所有口播入口完成后执行，清理失败可观察。
+- 验收/验证：制造超过配额的文件，最老文件被删除；目录不可写时有日志且接口不静默成功。
+
+### T-06 Docker/Compose 不完整
+
+- 状态：待确认；优先级：P1；工作量：L；依赖：无。
+- 问题/定位：`Dockerfile` 只复制 backend；`docker-compose.yml` 只有 radio 且含 `<SERVER_IP>` 占位符，缺 musiclib/TTS/ASR 关系。
+- 修复目标/范围：镜像复制完整运行代码；Compose 使用环境变量、musiclib 服务、healthcheck 和明确内部地址。
+- 验收/验证：`docker compose config`、`docker compose build --no-cache`、`docker compose up -d`、radio/musiclib healthcheck 全部通过。
+- 待确认：Compose 是否为生产路径；默认按可运行部署文件修复。
+
+### T-07 外部音频 URL SSRF/无上限
+
+- 状态：进行中；优先级：P0；工作量：M；依赖：T-01。
+- 问题/定位：`backend/app.py:_download_audio` 直接请求 provider 返回 URL。
+- 修复目标/范围：HTTPS、域名 allowlist、DNS/IP 私网阻断、重定向复查、流式响应上限。
+- 验收/验证：loopback、元数据地址、私网、HTTP、未知域名和超大响应拒绝；合法 provider URL 可用。
+
+### T-08 TTS 重试放大和无总 deadline
+
+- 状态：进行中；优先级：P1；工作量：M；依赖：T-01、T-07。
+- 问题/定位：`backend/app.py:tts_to_mp3` 对 Qwen/MiniMax 多次重试，`segments_to_items`/混合电台并行生成。
+- 修复目标/范围：总 deadline、并发上限、重试预算和退避。
+- 验收/验证：timeout/429/401/500 mock 下调用次数和总耗时有硬上限；`pytest -q`。
+
+### T-09 毫秒文件名并发覆盖
+
+- 状态：进行中；优先级：P2；工作量：S；依赖：无。
+- 问题/定位：`backend/app.py` 的节目、混合电台和 talk 文件名使用毫秒时间戳。
+- 修复目标/范围：UUID 后缀和原子落盘。
+- 验收/验证：100 并发生成无重复路径、内容不串；异常退出不暴露半文件。
+
+### T-10 ASR 修正结果被丢弃
+
+- 状态：进行中；优先级：P1；工作量：S；依赖：无。
+- 问题/定位：`backend/app.py:api_talk` 计算 `corrected`，后续 prompt 使用 `text`。
+- 修复目标/范围：后续 LLM 使用 `corrected`，失败时回退原文。
+- 验收/验证：mock correction 并断言后续 prompt 包含修正文本。
+
+### T-11 `/api/talk` LLM schema 未验证
+
+- 状态：待办；优先级：P1；工作量：M；依赖：T-01。
+- 问题/定位：`api_talk` 直接对 `raw_llm` 调 `.get()`。
+- 修复目标/范围：校验 object、字段类型和长度，非法响应稳定降级。
+- 验收/验证：list/string/缺字段/超长响应不产生 traceback；合法响应兼容。
+
+### T-12 WAV 校验不严格
+
+- 状态：进行中；优先级：P1；工作量：M；依赖：T-03。
+- 问题/定位：`backend/app.py:_wav_info` 和 `asr/server.py:transcribe` 未严格校验 PCM16、mono、block align、data 边界。
+- 修复目标/范围：共享 16kHz mono PCM16、长度和时长校验。
+- 验收/验证：合法 WAV 通过；stereo、8/24-bit、float、截断、超时长全部拒绝。
+
+### T-13 生产公开 Swagger/OpenAPI
+
+- 状态：进行中；优先级：P2；工作量：S；依赖：T-01。
+- 问题/定位：`backend/app.py:FastAPI` 使用默认 docs/openapi，线上 `/docs` 和 `/openapi.json` 可匿名访问。
+- 修复目标/范围：生产关闭，开发保留。
+- 验收/验证：生产配置端点为 404/认证失败，开发配置为 200。
+
+### T-14 外部异常详情泄露
+
+- 状态：进行中；优先级：P2；工作量：S；依赖：无。
+- 问题/定位：`fetch_library`、`api_radio_playlist` 把异常字符串放进客户端响应。
+- 修复目标/范围：稳定错误码，内部日志只保留错误类型并脱敏。
+- 验收/验证：注入含 token、路径、URL 的异常，响应不包含敏感片段。
+
+### T-15 JSON/音频非原子写
+
+- 状态：进行中；优先级：P2；工作量：M；依赖：T-09。
+- 问题/定位：`ALARM_FILE.write_text`、`_save_recent`、TTS `write_bytes` 直接写目标文件。
+- 修复目标/范围：临时文件、fsync、原子 rename、损坏检测。
+- 验收/验证：写入中途故障时只能读到旧完整版本或新完整版本。
+
+### T-16 alarm 全局写接口
+
+- 状态：待确认；优先级：P1；工作量：S；依赖：T-01、T-15。
+- 问题/定位：`backend/app.py:/api/alarm` 未认证写共享 `alarm.json`。
+- 修复目标/范围：默认关闭公共写入；保留时要求管理员 token。
+- 验收/验证：未授权写返回 403；授权写原子且格式严格。
+- 待确认：alarm 是否仍为产品功能；默认关闭公共写。
+
+### T-17 访客 token 可伪造且数据库无限增长
+
+- 状态：进行中；优先级：P2；工作量：M；依赖：T-01。
+- 问题/定位：`record_visit` 接受任意 token，`/api/visits` 无速率和每日上限。
+- 修复目标/范围：客户端限速、每日最大 distinct visitor、过期/聚合策略。
+- 验收/验证：批量随机 token 受限，重复 token 幂等，数据库不会无限增长。
+
+### T-18 NCM Cookie 无条件转发
+
+- 状态：进行中；优先级：P1；工作量：M；依赖：T-07。
+- 问题/定位：`_ncm_cookie_headers` 将 cookie jar 全部拼接到请求。
+- 修复目标/范围：按 domain/path/expiry/secure 和 allowlist 过滤。
+- 验收/验证：未知域、过期 cookie、跨域重定向不携带 cookie。
+
+### T-19 外部音乐/歌词服务单点依赖
+
+- 状态：待办；优先级：P1；工作量：L；依赖：T-01、T-07。
+- 问题/定位：`musiclib/proxy_server.py` 上游 GD API 与 `backend/app.py` 播放链路强依赖，health/availability 曾不一致。
+- 修复目标/范围：缓存、timeout、熔断、维护状态和可观测错误。
+- 验收/验证：上游 timeout/429/5xx 在 deadline 内降级；缓存可播；无缓存返回明确维护状态。
+
+### T-20 歌曲/歌词来源授权风险
+
+- 状态：待确认；优先级：P0；工作量：M；依赖：T-19。
+- 问题/定位：`musiclib/proxy_server.py:/lyrics/{source}/{song_id}.json` 公开完整歌词和第三方播放地址。
+- 修复目标/范围：来源授权清单、未确认来源默认关闭、单来源开关、文档真实说明。
+- 验收/验证：每个生产来源有授权结论；未确认来源不公开完整正文。
+- 待确认：来源和歌词授权边界；未确认前不标记完成。
+
+### T-21 Provider HTTP 响应体无上限
+
+- 状态：进行中；优先级：P1；工作量：M；依赖：T-07、T-08。
+- 问题/定位：`post_provider`、`_download_audio`、Qwen 响应读取无统一硬上限。
+- 修复目标/范围：分块读取、Content-Type/字段校验、JSON/音频/错误体分别限额。
+- 验收/验证：无 Content-Length 的超大 chunked 响应在上限处中止。
+
+### T-22 LLM 输出长度/schema 不统一
+
+- 状态：进行中；优先级：P1；工作量：M；依赖：T-01、T-11。
+- 问题/定位：intent/talk/show/mixed episode 的 reply、items、introductions 缺统一上限。
+- 修复目标/范围：独立 schema、字符/数组/节目段数上限，超限稳定降级。
+- 验收/验证：超长、深层、异常类型输出不进入 TTS，合法格式兼容。
+
+### T-23 音乐代理允许 HTTP 媒体地址
+
+- 状态：进行中；优先级：P1；工作量：S；依赖：T-07、T-19。
+- 问题/定位：`musiclib/proxy_server.py:_allowed_media_url` 和重定向允许 `http`。
+- 修复目标/范围：生产只接受 HTTPS，每次重定向重新校验。
+- 验收/验证：HTTP 和 HTTPS→HTTP 重定向拒绝；合法 HTTPS 通过。
+
+### T-24 依赖不可重复
+
+- 状态：待办；优先级：P2；工作量：S；依赖：T-06。
+- 问题/定位：`backend/requirements.txt` 的 aiohttp 使用范围版本。
+- 修复目标/范围：锁定生产依赖、Docker/CI 使用同一锁文件。
+- 验收/验证：干净 venv 按 lock 安装后完整测试通过。
+
+### T-25 关键故障场景缺自动化测试
+
+- 状态：待办；优先级：P1；工作量：L；依赖：相关 T-01 至 T-24。
+- 问题/定位：现有 142 测试未覆盖限流、chunked 超限、provider 超大响应、WAV 异常、原子写、Compose、docs、清理、上游故障和 token 滥用。
+- 修复目标/范围：为每个修复任务补最小回归测试，并补部署/探针检查。
+- 验收/验证：`python3 -m unittest discover -s tests -p 'test_*.py' -v`、`pytest -q`、Compose 验证全部通过。
+
+### T-26 结构化日志、指标和告警缺失
+
+- 状态：进行中；优先级：P2；工作量：M；依赖：T-01、T-02、T-08、T-19。
+- 问题/定位：现有日志主要是 `print`，没有 request ID、provider 耗时/重试、配额、磁盘和清理指标。
+- 修复目标/范围：结构化 request log、X-Request-ID、敏感字段脱敏、关键计数和告警阈值。
+- 验收/验证：失败请求可按 request ID 关联；日志无 token/Cookie/完整转写；超时、限流、磁盘阈值可检索。
+
+## 执行阶段
+
+1. 阶段 0：记录基线、固定依赖和环境，不改生产流量。
+2. 阶段 1：T-01、T-07、T-18、T-23、T-13，先封住滥用、SSRF、Cookie、明文媒体和公开文档。
+3. 阶段 2：T-03、T-12、T-02、T-08、T-21、T-22、T-04、T-05，控制输入、阻塞、超时、响应体和隐私文件。
+4. 阶段 3：T-10、T-11、T-09、T-15、T-14、T-17、T-16、T-19，修复业务正确性、数据完整性和上游降级。
+5. 阶段 4：T-06、T-24、T-25、T-26，完成部署、依赖锁定、测试和运维收口。
+
+每个阶段结束时必须通过编译、相关测试和对应探针；高风险改动独立提交并保留配置或 feature flag 回滚点。T-04、T-06、T-16、T-20 的待确认决策采用计划中的保守默认，但 T-20 在授权结论明确前不能标记完成。
+
+## 非本次范围
+
+前端视觉重构、整体框架重写、更换供应商、数据库迁移、新用户/支付/社交功能、无证据的额外性能优化、完整 CI/CD 平台和推荐算法重写。
+
+## 执行日志
+
+- 2026-10-03：基线记录完成；系统 Python 缺少运行依赖，隔离 venv 中原有 142 测试通过。
+- 2026-10-03：开始阶段 1/2 的实现，尚未提交；本文件状态只反映已验证结果。
