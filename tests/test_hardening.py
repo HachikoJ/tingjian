@@ -59,6 +59,28 @@ class InputAndStorageHardening(unittest.TestCase):
         self.assertFalse(proxy._allowed_media_url("http://music.126.net/audio.mp3"))
         self.assertTrue(proxy._allowed_media_url("https://music.126.net/audio.mp3"))
 
+    def test_alarm_write_requires_admin_token_by_default(self):
+        def request(headers):
+            return radio.Request({"type": "http", "method": "POST", "path": "/api/alarm",
+                                  "raw_path": b"/api/alarm", "query_string": b"", "headers": headers,
+                                  "client": ("test", 1), "server": ("test", 80), "scheme": "http"})
+        with tempfile.TemporaryDirectory() as directory, patch.object(radio, "ALARM_FILE", Path(directory) / "alarm.json"), \
+             patch.object(radio, "ALARM_PUBLIC_WRITE", False), patch.object(radio, "ALARM_ADMIN_TOKEN", "secret"):
+            with self.assertRaises(radio.HTTPException) as error:
+                radio.api_alarm_set(radio.AlarmReq(enabled=True, time="08:00"), request([]))
+            self.assertEqual(error.exception.status_code, 403)
+            result = radio.api_alarm_set(radio.AlarmReq(enabled=True, time="08:00"),
+                                         request([(b"x-admin-token", b"secret")]))
+            self.assertEqual(result, {"saved": True})
+
+    def test_provider_budget_is_shared_through_sqlite(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(radio, "VISITS_DB", Path(directory) / "usage.sqlite3"), \
+             patch.object(radio, "PROVIDER_DAILY_BUDGET", 1), patch.object(radio, "visit_day", return_value="2026-10-04"):
+            radio._provider_budget_reserve("provider-a")
+            with self.assertRaises(radio.HTTPException) as error:
+                radio._provider_budget_reserve("provider-b")
+            self.assertEqual(error.exception.status_code, 429)
+
     def test_production_docs_are_disabled(self):
         self.assertIsNone(radio.app.openapi_url)
         self.assertIsNone(radio.app.docs_url)
@@ -171,6 +193,7 @@ class InputAndStorageHardening(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn("修正文本", prompts[1])
             self.assertNotIn("原始文本", prompts[1])
+            self.assertFalse((radio.TALK_IN_DIR / "last.wav").exists())
         asyncio.run(invoke())
 
     def test_external_errors_do_not_escape_in_fetch_library_detail(self):

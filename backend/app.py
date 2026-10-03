@@ -119,17 +119,20 @@ _COSTLY_PATHS = frozenset({
 
 def _provider_budget_reserve(provider: str):
     """Reserve one external provider call before doing network I/O."""
-    global _provider_budget_day, _provider_budget_used
     if PROVIDER_DAILY_BUDGET <= 0:
         return
     today = visit_day()
-    with _provider_budget_lock:
-        if today != _provider_budget_day:
-            _provider_budget_day = today
-            _provider_budget_used = 0
-        if _provider_budget_used >= PROVIDER_DAILY_BUDGET:
+    with _provider_budget_lock, contextlib.closing(sqlite3.connect(VISITS_DB, timeout=5)) as conn:
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TABLE IF NOT EXISTS provider_usage (day TEXT NOT NULL, provider TEXT NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY(day, provider))")
+        used = conn.execute("SELECT COALESCE(SUM(calls), 0) FROM provider_usage WHERE day = ?", (today,)).fetchone()[0]
+        if used >= PROVIDER_DAILY_BUDGET:
+            conn.rollback()
             raise HTTPException(429, "外部服务调用额度已用尽", headers={"Retry-After": "3600"})
-        _provider_budget_used += 1
+        conn.execute("INSERT INTO provider_usage(day, provider, calls) VALUES (?, ?, 1) ON CONFLICT(day, provider) DO UPDATE SET calls = calls + 1",
+                     (today, provider[:200]))
+        conn.commit()
 
 
 def _atomic_write_bytes(path: Path, data: bytes):
