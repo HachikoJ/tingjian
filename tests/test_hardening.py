@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import wave
 import asyncio
+import threading
 from pathlib import Path
 from unittest.mock import patch
 from unittest.mock import AsyncMock
@@ -141,6 +142,67 @@ class InputAndStorageHardening(unittest.TestCase):
             self.assertEqual(second, 429)
         asyncio.run(invoke())
 
+    def test_costly_routes_share_global_concurrency_slot(self):
+        async def invoke():
+            active = 0
+            maximum = 0
+            async def fake_llm(*args, **kwargs):
+                nonlocal active, maximum
+                active += 1
+                maximum = max(maximum, active)
+                await asyncio.sleep(0.02)
+                active -= 1
+                return {"actions": []}
+            async def one(client_port):
+                messages = []
+                async def receive():
+                    return {"type": "http.request", "body": '{"message":"说点什么","state":{}}'.encode(), "more_body": False}
+                async def send(message):
+                    messages.append(message)
+                scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                         "method": "POST", "scheme": "http", "path": "/api/intent", "raw_path": b"/api/intent",
+                         "query_string": b"", "root_path": "", "server": ("test", 80),
+                         "client": ("client", client_port), "headers": [(b"content-type", b"application/json")]}
+                await radio.app(scope, receive, send)
+                return next(message["status"] for message in messages if message["type"] == "http.response.start")
+            with patch.object(radio, "_api_concurrency", asyncio.Semaphore(1)), \
+                 patch.object(radio, "fetch_library", return_value=[]), \
+                 patch.object(radio, "llm_json_async", side_effect=fake_llm), \
+                 patch.object(radio, "_api_rate_buckets", {}):
+                statuses = await asyncio.gather(one(1), one(2))
+            self.assertEqual(statuses, [200, 200])
+            self.assertEqual(maximum, 1)
+        asyncio.run(invoke())
+
+    def test_talk_whisper_blocking_call_runs_outside_event_loop(self):
+        async def invoke():
+            started = threading.Event()
+            release = threading.Event()
+            def blocking_whisper(_path):
+                started.set()
+                release.wait(1)
+                return ""
+            async def receive():
+                return {"type": "http.request", "body": wav_bytes(), "more_body": False}
+            request = radio.Request({"type": "http", "method": "POST", "path": "/api/talk",
+                                     "raw_path": b"/api/talk", "query_string": b"", "headers": [],
+                                     "client": ("test", 1), "server": ("test", 80), "scheme": "http"}, receive)
+            with patch.object(radio, "_whisper_transcribe", side_effect=blocking_whisper), \
+                 patch.object(radio, "fetch_library", return_value=[]), \
+                 patch.object(radio, "tts_to_mp3", new=AsyncMock(return_value=False)):
+                talk_task = asyncio.create_task(radio.api_talk(request))
+                for _ in range(50):
+                    if started.is_set():
+                        break
+                    await asyncio.sleep(0.001)
+                self.assertTrue(started.is_set())
+                health = radio.health()
+                self.assertEqual(health, {"ok": True})
+                release.set()
+                with self.assertRaises(radio.HTTPException):
+                    await talk_task
+        asyncio.run(invoke())
+
     def test_talk_rejects_body_before_buffering_when_content_length_exceeds_limit(self):
         async def invoke():
             messages = []
@@ -206,6 +268,21 @@ class InputAndStorageHardening(unittest.TestCase):
             self.assertIn("修正文本", prompts[1])
             self.assertNotIn("原始文本", prompts[1])
             self.assertFalse((radio.TALK_IN_DIR / "last.wav").exists())
+        asyncio.run(invoke())
+
+    def test_talk_invalid_llm_shape_degrades_without_traceback(self):
+        async def invoke():
+            async def receive():
+                return {"type": "http.request", "body": wav_bytes(), "more_body": False}
+            request = radio.Request({"type": "http", "method": "POST", "path": "/api/talk",
+                                     "raw_path": b"/api/talk", "query_string": b"", "headers": [],
+                                     "client": ("test", 1), "server": ("test", 80), "scheme": "http"}, receive)
+            with patch.object(radio, "_whisper_transcribe", return_value="原文"), \
+                 patch.object(radio, "llm_json", side_effect=[{"fixed": "原文"}, []]), \
+                 patch.object(radio, "fetch_library", return_value=[]), \
+                 patch.object(radio, "tts_to_mp3", new=AsyncMock(return_value=True)):
+                response = await radio.api_talk(request)
+            self.assertEqual(response.status_code, 200)
         asyncio.run(invoke())
 
     def test_external_errors_do_not_escape_in_fetch_library_detail(self):
