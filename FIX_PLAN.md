@@ -125,8 +125,8 @@
 
 - 状态：已完成；优先级：P2；工作量：M；依赖：T-01。
 - 问题/定位：`record_visit` 接受任意 token，`/api/visits` 无速率和每日上限。
-- 修复目标/范围：客户端限速、每日最大 distinct visitor、过期/聚合策略。
-- 验收/验证：批量随机 token 受限，重复 token 幂等，数据库不会无限增长。
+- 修复目标/范围：服务端签名 cookie、客户端限速、每日最大 distinct visitor、过期/聚合策略；请求体 token 仅保留兼容字段，不作为身份依据。
+- 验收/验证：无有效 cookie 时服务端下发 HttpOnly/Secure 签名 cookie；伪造或任意请求体 token 不能选择统计身份；重复 cookie 幂等，数据库每日上限有效。
 
 ### T-18 NCM Cookie 无条件转发
 
@@ -224,7 +224,7 @@
 | T-14 | `test_external_errors_do_not_escape_in_fetch_library_detail` 注入 token、内网 URL 和路径并断言响应不泄露。 | 通过。 |
 | T-15 | `test_atomic_write_never_leaves_target_without_complete_content`；JSON、音频和 alarm/recent 均走临时文件 + fsync + rename。 | 通过单元验证。 |
 | T-16 | `test_alarm_write_requires_admin_token_by_default`；未授权 403，授权写入原子 JSON。 | 按“默认关闭公共写入”完成；产品是否继续提供 alarm 仍需确认。 |
-| T-17 | `test_visit_database_has_daily_distinct_visitor_cap` 使用 100 个随机 token 验证每日上限。 | 通过。 |
+| T-17 | `/api/visits` 下发并验证 `tingjian_visitor` 签名 cookie；前端契约测试验证 cookie 跨请求/跨日幂等，随机身份仍受每日上限限制。 | 通过。 |
 | T-18 | `test_ncm_cookie_jar_filters_domain_and_expiry` 覆盖 domain/path/expiry/secure。 | 通过。 |
 | T-19 | `test_music_availability_uses_short_stale_cache_during_upstream_failure`；上游失败返回稳定维护状态，短 TTL 缓存可用。 | 通过代码/回归测试；线上探针需部署后复核。 |
 | T-20 | Compose 默认 `ALLOW_FULL_LYRICS=0`，`test_lyrics_can_be_disabled_by_source_policy` 返回 451。 | 保留“待确认”，授权/条款结论未由项目负责人给出。 |

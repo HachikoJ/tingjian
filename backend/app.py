@@ -6,6 +6,7 @@ import base64
 import contextlib
 import csv
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -92,6 +93,8 @@ API_RATE_BUCKET_MAX = max(100, int(os.getenv("API_RATE_BUCKET_MAX", "10000")))
 API_GLOBAL_CONCURRENCY = max(1, int(os.getenv("API_GLOBAL_CONCURRENCY", "8")))
 PROVIDER_DAILY_BUDGET = max(0, int(os.getenv("PROVIDER_DAILY_BUDGET", "5000")))
 VISIT_DAILY_MAX = max(100, int(os.getenv("VISIT_DAILY_MAX", "10000")))
+VISIT_COOKIE = "tingjian_visitor"
+VISIT_SECRET = os.getenv("VISIT_SECRET", "").strip() or secrets.token_hex(32)
 TALK_DEADLINE = max(5.0, float(os.getenv("TALK_DEADLINE", "150")))
 TTS_DEADLINE = max(5.0, float(os.getenv("TTS_DEADLINE", "180")))
 ALARM_ADMIN_TOKEN = os.getenv("ALARM_ADMIN_TOKEN", "").strip()
@@ -199,6 +202,24 @@ def record_visit(token):
         today = conn.execute("SELECT COUNT(*) FROM visits WHERE day = ?", (day,)).fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM visits").fetchone()[0]
     return today, total
+
+
+def _signed_visit_cookie(value: str) -> str:
+    signature = hmac.new(VISIT_SECRET.encode("utf-8"), value.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{value}.{signature}"
+
+
+def _verified_visit_cookie(value: str):
+    try:
+        token, signature = value.split(".", 1)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32}", token) or not re.fullmatch(r"[0-9a-f]{64}", signature):
+            return None
+        expected = _signed_visit_cookie(token).split(".", 1)[1]
+        if hmac.compare_digest(signature, expected):
+            return token
+    except (ValueError, TypeError):
+        pass
+    return None
 
 def load_profile():
     """听众口味画像 (由网易云数据归纳), 文件缺失返回空 dict"""
@@ -1711,9 +1732,11 @@ class VisitReq(BaseModel):
 @app.post("/api/visits")
 def api_visits(req: VisitReq, response: Response, request: Request):
     """匿名记录一次浏览器当日访问，不保存原始标识或 IP。"""
-    token = req.token.strip()
-    if not re.fullmatch(r"[A-Za-z0-9._-]{8,128}", token):
-        raise HTTPException(422, "访客标识无效")
+    token = _verified_visit_cookie(request.cookies.get(VISIT_COOKIE, ""))
+    if token is None:
+        token = secrets.token_urlsafe(24).replace("-", "_").replace("=", "")[:32]
+        response.set_cookie(VISIT_COOKIE, _signed_visit_cookie(token), max_age=31536000,
+                            httponly=True, secure=True, samesite="lax", path="/")
     # Visit counting is deliberately cheaper than AI APIs, but still bounded so
     # one client cannot fill the database with random identifiers.
     client_key = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip() or (
