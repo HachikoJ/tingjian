@@ -693,9 +693,15 @@ async def _tts_to_mp3_inner(text, path):
         print("MiniMax 3 次失败, 尝试备用渠道")
     try:
         import edge_tts
-        await edge_tts.Communicate(text, EDGE_TTS_VOICE).save(str(path))
-        normalized = await asyncio.to_thread(normalize_speech, Path(path).read_bytes())
-        _atomic_write_bytes(Path(path), normalized)
+        target = Path(path)
+        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            await edge_tts.Communicate(text, EDGE_TTS_VOICE).save(str(temporary))
+            normalized = await asyncio.to_thread(normalize_speech, temporary.read_bytes())
+            _atomic_write_bytes(target, normalized)
+        finally:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
         return True
     except Exception as e:
         print("TTS 失败:", type(e).__name__)

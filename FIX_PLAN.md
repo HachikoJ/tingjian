@@ -222,7 +222,7 @@
 | T-12 | 新增 `backend/wav_validation.py`，后端和 ASR 服务共享 PCM16/mono/16kHz、block/data 边界、字节和时长校验；`test_shared_wav_validator_rejects_truncated_and_oversized_audio` 及后端格式测试通过。ASR 镜像因 Docker daemon/模型缺失未能做真实识别探针。 | 阻塞：需带模型的 ASR 运行时完成真实 HTTP 识别探针。 |
 | T-13 | 生产配置下 docs/openapi 为 `None`；开发环境探针确认 `/docs` 和 `/openapi.json` 保留。 | 通过。 |
 | T-14 | `test_external_errors_do_not_escape_in_fetch_library_detail` 注入 token、内网 URL 和路径并断言响应不泄露。 | 通过。 |
-| T-15 | `test_atomic_write_never_leaves_target_without_complete_content`；JSON、音频和 alarm/recent 均走临时文件 + fsync + rename。 | 通过单元验证。 |
+| T-15 | `test_atomic_write_never_leaves_target_without_complete_content`；JSON、Qwen/MiniMax/本地 TTS 和 edge-tts 音频均先写临时文件，再 fsync + rename；alarm/recent 同样原子写入。 | 通过单元验证。 |
 | T-16 | `test_alarm_write_requires_admin_token_by_default`；未授权 403，授权写入原子 JSON。 | 按“默认关闭公共写入”完成；产品是否继续提供 alarm 仍需确认。 |
 | T-17 | `/api/visits` 下发并验证 `tingjian_visitor` 签名 cookie；前端契约测试验证 cookie 跨请求/跨日幂等，随机身份仍受每日上限限制。 | 通过。 |
 | T-18 | `test_ncm_cookie_jar_filters_domain_and_expiry` 覆盖 domain/path/expiry/secure。 | 通过。 |

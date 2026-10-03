@@ -103,7 +103,9 @@ class TTSRouting(unittest.IsolatedAsyncioTestCase):
         minimax.assert_awaited_once()
 
     async def test_edge_tts_is_last_resort_when_cloud_providers_fail(self):
-        communicate = types.SimpleNamespace(save=AsyncMock())
+        async def save(path):
+            Path(path).write_bytes(b"WAV")
+        communicate = types.SimpleNamespace(save=save)
         edge_tts = types.SimpleNamespace(Communicate=lambda text, voice: communicate)
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(radio, "DASHSCOPE_API_KEY", "qwen-key"), \
@@ -115,8 +117,8 @@ class TTSRouting(unittest.IsolatedAsyncioTestCase):
             target = Path(directory) / "voice.mp3"
             target.write_bytes(b"WAV")
             ok = await radio.tts_to_mp3("欢迎收听", target)
+            self.assertTrue(target.exists())
         self.assertTrue(ok)
-        communicate.save.assert_awaited_once()
 
     def test_cooldown_revision_tracks_qwen_voice(self):
         self.assertNotEqual(radio.COOLDOWN_CONTENT_VERSION,
