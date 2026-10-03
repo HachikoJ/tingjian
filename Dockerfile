@@ -5,6 +5,7 @@ COPY backend/requirements.lock .
 RUN pip install --no-cache-dir -r requirements.lock
 COPY backend/ /srv/backend/
 COPY musiclib/ /srv/musiclib/
+COPY backend/wav_validation.py /srv/wav_validation.py
 ENV PYTHONPATH=/srv/backend:/srv
 ENV DATA_DIR=/data
 VOLUME /data

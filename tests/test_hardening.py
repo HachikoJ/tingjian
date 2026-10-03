@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 from musiclib import proxy_server as proxy
 from backend import music_sources
+from backend.wav_validation import validate_pcm16_wav, WavValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("radio_hardening", ROOT / "backend" / "app.py")
@@ -43,6 +44,14 @@ class InputAndStorageHardening(unittest.TestCase):
             radio._wav_info(wav_bytes(sample_width=1))
         with self.assertRaises(radio.HTTPException):
             radio._wav_info(wav_bytes(rate=8000))
+
+    def test_shared_wav_validator_rejects_truncated_and_oversized_audio(self):
+        self.assertEqual(validate_pcm16_wav(wav_bytes(), max_bytes=4 * 1024 * 1024, max_seconds=120)[:2], (16000, 1))
+        with self.assertRaises(WavValidationError):
+            validate_pcm16_wav(wav_bytes()[:-2], max_bytes=4 * 1024 * 1024, max_seconds=120)
+        with self.assertRaises(WavValidationError) as error:
+            validate_pcm16_wav(wav_bytes(), max_bytes=43, max_seconds=120)
+        self.assertEqual(error.exception.status_code, 413)
 
     def test_atomic_write_never_leaves_target_without_complete_content(self):
         with tempfile.TemporaryDirectory() as directory:

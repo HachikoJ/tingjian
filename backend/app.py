@@ -36,10 +36,12 @@ try:
     from recommendations import select_songs, track_key
     from speech_audio import normalize_speech
     from music_sources import resolve_song_async, proxy_availability, catalog_match, identity, availability_notice, SOURCES, IDENTIFIER
+    from wav_validation import validate_pcm16_wav, WavValidationError
 except ModuleNotFoundError:
     from backend.recommendations import select_songs, track_key
     from backend.speech_audio import normalize_speech
     from backend.music_sources import resolve_song_async, proxy_availability, catalog_match, identity, availability_notice, SOURCES, IDENTIFIER
+    from backend.wav_validation import validate_pcm16_wav, WavValidationError
 
 # ---------------- 配置 ----------------
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_KEY", "").strip()
@@ -1560,34 +1562,10 @@ except OSError:
 
 # 简单 WAV 校验/信息: 返回 (sample_rate, channels, data_bytes) 或抛 400
 def _wav_info(raw: bytes):
-    if len(raw) < 44 or raw[0:4] != b"RIFF" or raw[8:12] != b"WAVE":
-        raise HTTPException(400, "不是 WAV 文件")
-    audio_format = channels = rate = bits = block_align = None
-    data_bytes = None
-    pos = 12
-    while pos + 8 <= len(raw):
-        cid = raw[pos:pos + 4]
-        sz = int.from_bytes(raw[pos + 4:pos + 8], "little")
-        end = pos + 8 + sz
-        if end > len(raw):
-            raise HTTPException(400, "WAV 数据不完整")
-        if cid == b"fmt " and sz >= 16:
-            audio_format = int.from_bytes(raw[pos + 8:pos + 10], "little")
-            channels = int.from_bytes(raw[pos + 10:pos + 12], "little")
-            rate = int.from_bytes(raw[pos + 12:pos + 16], "little")
-            block_align = int.from_bytes(raw[pos + 20:pos + 22], "little")
-            bits = int.from_bytes(raw[pos + 22:pos + 24], "little")
-        if cid == b"data":
-            data_bytes = sz
-        pos = end + (sz & 1)
-    if (audio_format, channels, rate, bits, block_align) != (1, 1, 16000, 16, 2):
-        raise HTTPException(400, "需要 16kHz 单声道 PCM16 WAV")
-    if data_bytes is None or data_bytes <= 0 or data_bytes > MAX_AUDIO_BYTES:
-        raise HTTPException(413, "音频大小或时长超限")
-    duration = data_bytes / (16000 * 2)
-    if duration > MAX_AUDIO_SECONDS:
-        raise HTTPException(413, "音频时长超限")
-    return rate, channels, data_bytes
+    try:
+        return validate_pcm16_wav(raw, max_bytes=MAX_AUDIO_BYTES, max_seconds=MAX_AUDIO_SECONDS)
+    except WavValidationError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 
 async def _read_limited_request(request: Request, limit: int):

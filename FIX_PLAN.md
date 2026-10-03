@@ -213,13 +213,13 @@
 | T-03 | `test_talk_rejects_body_before_buffering_when_content_length_exceeds_limit`、`test_limited_reader_rejects_chunked_body_without_content_length`；Nginx 上传限制为 4m。 | 通过。 |
 | T-04 | `test_talk_uses_corrected_text_in_final_llm_prompt` 路径验证默认不写 `last.wav`；日志仅记录长度。 | 保留“待确认”，等待产品确认诊断保留时长。 |
 | T-05 | `test_voice_cleanup_enforces_file_count`；清理失败计数写入 metrics；磁盘 critical 状态拒绝新的 TTS 写入。 | 通过。 |
-| T-06 | `docker compose config` 通过；`docker compose build --no-cache` 因本机 Docker socket 不存在失败，未执行镜像启动探针。 | 阻塞，不能标完成。 |
+| T-06 | 已修正 ASR Dockerfile 的根目录 build context `COPY` 路径；`docker compose config` 通过；`docker compose build --no-cache` 和 `docker buildx build --check` 均因本机 Docker socket 不存在失败，未执行镜像启动探针。 | 阻塞，不能标完成。 |
 | T-07 | `test_provider_url_rejects_insecure_and_private_hosts`、provider 音频 body 上限测试；下载逐块读取。 | 通过。 |
 | T-08 | `test_non_retryable_provider_failure_skips_duplicate_calls`、`test_retryable_provider_failure_is_bounded_to_three_attempts`；TTS 总 deadline 测试通过。 | 通过。 |
 | T-09 | `test_talk_file_names_are_unique_for_same_logical_key`、原子写测试；UUID 后缀和 `os.replace` 已验证。 | 通过。 |
 | T-10 | `test_talk_uses_corrected_text_in_final_llm_prompt` 断言传给最终 LLM 的 prompt。 | 通过。 |
 | T-11 | `test_talk_invalid_llm_shape_degrades_without_traceback` 覆盖 list/string/缺字段。 | 通过。 |
-| T-12 | `_wav_info` 已严格校验 PCM16/mono/16kHz/data 边界；后端格式测试通过。ASR 镜像因缺少 sherpa-onnx 模型未能做真实识别探针。 | 进行中，待 ASR 运行时探针。 |
+| T-12 | 新增 `backend/wav_validation.py`，后端和 ASR 服务共享 PCM16/mono/16kHz、block/data 边界、字节和时长校验；`test_shared_wav_validator_rejects_truncated_and_oversized_audio` 及后端格式测试通过。ASR 镜像因 Docker daemon/模型缺失未能做真实识别探针。 | 进行中，待 ASR 运行时探针。 |
 | T-13 | 生产配置下 docs/openapi 为 `None`；开发环境探针确认 `/docs` 和 `/openapi.json` 保留。 | 通过。 |
 | T-14 | `test_external_errors_do_not_escape_in_fetch_library_detail` 注入 token、内网 URL 和路径并断言响应不泄露。 | 通过。 |
 | T-15 | `test_atomic_write_never_leaves_target_without_complete_content`；JSON、音频和 alarm/recent 均走临时文件 + fsync + rename。 | 通过单元验证。 |
@@ -253,3 +253,4 @@
 - 2026-10-04：完成阶段 1～3 的代码修复和回归测试；补齐 TTS 非瞬时错误不重试及 `/api/talk` 总 deadline。
 - 2026-10-04：隔离锁定环境 `pytest` 为 169 passed，Node 测试为 12 passed，`py_compile`、`git diff --check`、`docker compose config` 通过；Docker build 因 daemon 缺失阻塞。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
+- 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。

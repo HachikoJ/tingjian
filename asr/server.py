@@ -10,6 +10,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
 import sherpa_onnx
+from wav_validation import validate_pcm16_wav, WavValidationError
 
 MODEL_DIR = os.getenv("MODEL_DIR", "/models")
 TOKENS = os.path.join(MODEL_DIR, "tokens.txt")
@@ -48,20 +49,18 @@ async def transcribe(file: UploadFile = File(...)):
     if not audio:
         raise HTTPException(400, "empty file")
     try:
+        rate, channels, data_bytes = validate_pcm16_wav(
+            audio, max_bytes=MAX_AUDIO_BYTES, max_seconds=MAX_AUDIO_SECONDS)
         with wave.open(io.BytesIO(audio)) as w:
-            rate = w.getframerate()
-            channels = w.getnchannels()
-            sample_width = w.getsampwidth()
-            compression = w.getcomptype()
             frames = w.getnframes()
-            if rate != 16000 or channels != 1 or sample_width != 2 or compression != "NONE":
-                raise HTTPException(400, "need 16k mono PCM16 wav")
-            if frames <= 0 or frames / rate > MAX_AUDIO_SECONDS:
-                raise HTTPException(413, "audio duration too large")
             samples = array.array("h", w.readframes(frames))
+            if len(samples) * 2 != data_bytes:
+                raise WavValidationError("bad wav")
     except Exception as e:
         if isinstance(e, HTTPException):
             raise
+        if isinstance(e, WavValidationError):
+            raise HTTPException(e.status_code, str(e)) from e
         print(f"bad wav: {type(e).__name__}", flush=True)
         raise HTTPException(400, "bad wav")
     floats = [x / 32768.0 for x in samples]
