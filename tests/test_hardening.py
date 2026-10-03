@@ -74,6 +74,33 @@ class InputAndStorageHardening(unittest.TestCase):
             self.assertEqual(response.status_code, 451)
         asyncio.run(run())
 
+    def test_costly_route_returns_429_after_configured_limit(self):
+        async def invoke():
+            messages = []
+            body = '{"message":"暂停","state":{}}'.encode()
+            async def receive():
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            async def send(message):
+                messages.append(message)
+
+            scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                     "method": "POST", "scheme": "http", "path": "/api/intent",
+                     "raw_path": b"/api/intent", "query_string": b"", "root_path": "",
+                     "server": ("test", 80), "client": ("rate-test", 1234),
+                     "headers": [(b"content-type", b"application/json")]}
+            with patch.object(radio, "API_RATE_LIMIT", 1), patch.object(radio, "fetch_library", return_value=[]), \
+                 patch.object(radio, "llm_json_async", return_value={"actions": []}), \
+                 patch.object(radio, "_api_rate_buckets", {}):
+                await radio.app(scope, receive, send)
+                first = next(message["status"] for message in messages if message["type"] == "http.response.start")
+                messages.clear()
+                await radio.app(scope, receive, send)
+                second = next(message["status"] for message in messages if message["type"] == "http.response.start")
+            self.assertEqual(first, 200)
+            self.assertEqual(second, 429)
+        asyncio.run(invoke())
+
 
 if __name__ == "__main__":
     unittest.main()
