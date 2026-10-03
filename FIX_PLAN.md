@@ -87,7 +87,7 @@
 
 ### T-12 WAV 校验不严格
 
-- 状态：进行中；优先级：P1；工作量：M；依赖：T-03。
+- 状态：已阻塞；优先级：P1；工作量：M；依赖：T-03。
 - 问题/定位：`backend/app.py:_wav_info` 和 `asr/server.py:transcribe` 未严格校验 PCM16、mono、block align、data 边界。
 - 修复目标/范围：共享 16kHz mono PCM16、长度和时长校验。
 - 验收/验证：合法 WAV 通过；stereo、8/24-bit、float、截断、超时长全部拒绝。
@@ -180,7 +180,7 @@
 
 ### T-25 关键故障场景缺自动化测试
 
-- 状态：进行中；优先级：P1；工作量：L；依赖：相关 T-01 至 T-24。
+- 状态：已阻塞；优先级：P1；工作量：L；依赖：相关 T-01 至 T-24。
 - 问题/定位：现有 142 测试未覆盖限流、chunked 超限、provider 超大响应、WAV 异常、原子写、Compose、docs、清理、上游故障和 token 滥用。
 - 修复目标/范围：为每个修复任务补最小回归测试，并补部署/探针检查。
 - 验收/验证：`python3 -m unittest discover -s tests -p 'test_*.py' -v`、`pytest -q`、Compose 验证全部通过。
@@ -219,7 +219,7 @@
 | T-09 | `test_talk_file_names_are_unique_for_same_logical_key`、原子写测试；UUID 后缀和 `os.replace` 已验证。 | 通过。 |
 | T-10 | `test_talk_uses_corrected_text_in_final_llm_prompt` 断言传给最终 LLM 的 prompt。 | 通过。 |
 | T-11 | `test_talk_invalid_llm_shape_degrades_without_traceback` 覆盖 list/string/缺字段。 | 通过。 |
-| T-12 | 新增 `backend/wav_validation.py`，后端和 ASR 服务共享 PCM16/mono/16kHz、block/data 边界、字节和时长校验；`test_shared_wav_validator_rejects_truncated_and_oversized_audio` 及后端格式测试通过。ASR 镜像因 Docker daemon/模型缺失未能做真实识别探针。 | 进行中，待 ASR 运行时探针。 |
+| T-12 | 新增 `backend/wav_validation.py`，后端和 ASR 服务共享 PCM16/mono/16kHz、block/data 边界、字节和时长校验；`test_shared_wav_validator_rejects_truncated_and_oversized_audio` 及后端格式测试通过。ASR 镜像因 Docker daemon/模型缺失未能做真实识别探针。 | 阻塞：需带模型的 ASR 运行时完成真实 HTTP 识别探针。 |
 | T-13 | 生产配置下 docs/openapi 为 `None`；开发环境探针确认 `/docs` 和 `/openapi.json` 保留。 | 通过。 |
 | T-14 | `test_external_errors_do_not_escape_in_fetch_library_detail` 注入 token、内网 URL 和路径并断言响应不泄露。 | 通过。 |
 | T-15 | `test_atomic_write_never_leaves_target_without_complete_content`；JSON、音频和 alarm/recent 均走临时文件 + fsync + rename。 | 通过单元验证。 |
@@ -232,7 +232,7 @@
 | T-22 | talk schema、mixed episode 字符/数组截断和 provider body 限制测试通过。 | 通过。 |
 | T-23 | `test_music_proxy_rejects_plain_http_media`；HTTP 和不安全来源不再接受。 | 通过。 |
 | T-24 | `/tmp/audio-deline-lock` 干净 venv 使用锁定依赖；`python -m pytest -q` 为 171 passed。 | 通过锁定环境；Docker 构建随 T-06 阻塞。 |
-| T-25 | Python `unittest` 171 tests OK；`python -m pytest -q` 为 `171 passed`；Node `node --test tests/*.test.mjs` 为 12 passed；Compose config 通过。 | 进行中，Docker build/启动探针缺失。 |
+| T-25 | Python `unittest` 171 tests OK；`python -m pytest -q` 为 `171 passed`；Node `node --test tests/*.test.mjs` 为 12 passed；Compose config 通过。 | 阻塞：Docker build/启动探针缺失。 |
 | T-26 | 请求日志包含 `request_id`、path、status、duration；管理员保护的 `/metrics`；磁盘 warn/critical 状态转换产生有界结构化告警，critical 状态拒绝新 TTS；`test_critical_disk_state_rejects_new_tts_and_emits_bounded_alert` 通过。 | 通过代码和回归测试；外部监控平台接入不属于本轮范围。 |
 
 ### 当前阻塞与待确认
