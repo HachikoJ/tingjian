@@ -265,5 +265,6 @@
 - 2026-10-04：恢复后第三次审计：vmnetd 授权等待进程已持续存在，`docker info` 仍退出 1，Compose config 仍通过，工作区干净且 ASR 模型仍缺失；恢复后的同一阻塞达到三轮。
 - 2026-10-04：Docker daemon 已恢复（`docker info` 成功），但两次 `docker compose build --no-cache` 均因拉取 `python:3.12-slim` 时访问 `auth.docker.io` 超时失败；宿主机对 Docker Hub registry/auth 的 curl 同样超时。T-06/T-25 的阻塞已从 daemon 权限转为外部 registry 网络不可达。
 - 2026-10-04：恢复后的新一轮审计确认 Docker daemon 仍正常，但 `auth.docker.io` 与 `registry-1.docker.io` 的 15 秒连通性探测仍超时，未重启构建；ASR 模型目录仍为空。
+- 2026-10-04：恢复后第二次审计：`docker info` 仍通过，但 Docker Hub auth/registry 连通性再次超时，工作区干净且 ASR 模型仍缺失；未修改代理或镜像源配置。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
