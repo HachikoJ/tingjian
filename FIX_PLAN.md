@@ -268,4 +268,5 @@
 - 2026-10-04：恢复后第二次审计：`docker info` 仍通过，但 Docker Hub auth/registry 连通性再次超时，工作区干净且 ASR 模型仍缺失；未修改代理或镜像源配置。
 - 2026-10-04：恢复后第三次审计：Docker daemon 仍正常，但 auth/registry 两端连通性再次超时；ASR 模型仍缺失，工作区干净。恢复后的 Docker Hub 网络阻塞达到三轮。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
+- 2026-10-04：再次恢复后的首轮审计：Docker daemon 仍正常，`auth.docker.io` 和 `registry-1.docker.io` 仍在 5 秒内连接超时，ASR 模型目录为空；未尝试绕过网络限制。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
