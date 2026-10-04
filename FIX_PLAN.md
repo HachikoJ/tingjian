@@ -272,3 +272,7 @@
 - 2026-10-04：再次恢复后的第二轮审计：daemon 仍正常，Docker Hub auth/registry 再次连接超时，ASR 模型目录仍为空，工作区干净。
 - 2026-10-04：恢复后的第三次审计：daemon 仍正常，但 Docker Hub auth/registry 连续第三轮连接超时，ASR 模型仍缺失；该恢复周期的网络阻塞达到三轮。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
+- 2026-10-04：按用户授权将提交 `f54f9654e6c0976552a3df8bd05e9d032f2d49c3` 部署到腾讯云生产主机 `VM-0-6-ubuntu`（公网地址 `106.55.13.245`）。发布归档 SHA-256 为 `b93d8c3a8e468e6e7c4670452535de1f9c6909e33a0bbd2cd63e5baa4e092a26`；远端锁定依赖安装完成，`pip check` 和导入检查通过。部署前已保存代码、环境、systemd 和 Nginx 备份；未覆盖运行时 `data/`、TTS venv 和模型文件。
+- 2026-10-04：生产 systemd 服务 `tingjian`、`tingjian-musiclib`、`tingjian-tts` 重启后均为 active；Nginx 配置测试和 reload 通过。线上 HTTPS 首页、`/health`、`/music/_health`、`/api/playback/availability` 和 cooldown 内容探针通过；HTTP 自动跳转 HTTPS；生产 `/docs` 与 `/openapi.json` 返回 404；歌词完整正文按来源策略返回 451。T-19 的生产探针达到“上游可用/维护状态可辨识”的部署验收，T-13 的生产探针通过。
+- 2026-10-04：执行一次真实生产 `/api/show` 验收（request ID `deploy-f54f9654`）：HTTP 200、返回 4 个节目项，4 个音频 URL 均可通过 HTTPS Range 请求取得 `audio/mpeg` 且返回合法 MP3 头；服务日志显示一次 LLM provider `ClientResponseError`，口播按设计降级为模板，故仅证明主链路和降级链路可用，不证明当前 provider 的成功路径。
+- 2026-10-04：生产回滚材料保留在远端 `/opt/easy-radio-host.backup-f54f9654.tar.gz`、`/etc/tingjian/radio.env.backup-f54f9654`、`/etc/tingjian/systemd-backup-f54f9654/` 和 `/etc/tingjian/nginx-audio.conf.backup-f54f9654`；发布 staging 目录也暂留以便人工回滚。T-04、T-06、T-12、T-20、T-25 仍分别受产品/授权、Docker Hub 网络、ASR 模型或产品决策阻塞，未因上线而标记完成。
