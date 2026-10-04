@@ -511,12 +511,7 @@ async def local_synth(text, path):
                 f"{LOCAL_TTS_URL}/synthesize",
                 json={"text": text, "speed": LOCAL_TTS_SPEED}) as response:
                 response.raise_for_status()
-                if hasattr(response, "content"):
-                    audio_data = await response.content.read(PROVIDER_MAX_BYTES + 1)
-                else:
-                    audio_data = await response.read()
-                if len(audio_data) > PROVIDER_MAX_BYTES:
-                    raise ValueError("local TTS response too large")
+                audio_data = await _read_provider_body(response, PROVIDER_MAX_BYTES)
         if not audio_data:
             raise ValueError("empty local TTS response")
         normalized_audio = await asyncio.to_thread(normalize_speech, audio_data)
@@ -524,7 +519,31 @@ async def local_synth(text, path):
         return True
     except Exception as e:
         print("Local TTS 失败:", type(e).__name__)
-        return False
+    return False
+
+
+async def _read_provider_body(response, limit):
+    """Read an aiohttp response to EOF while enforcing a hard byte limit.
+
+    ``StreamReader.read(n)`` is allowed to return the bytes currently available,
+    even when the response has not reached EOF.  Using it for a synthesized
+    audio response can therefore persist only the first network chunk.  Iterate
+    chunks explicitly so every complete response is consumed and bounded.
+    """
+    content = getattr(response, "content", None)
+    if content is None:
+        body = await response.read()
+        if len(body) > limit:
+            raise ValueError("provider response too large")
+        return body
+    chunks = []
+    total = 0
+    async for chunk in content.iter_chunked(64 * 1024):
+        total += len(chunk)
+        if total > limit:
+            raise ValueError("provider response too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 async def _download_audio(url):

@@ -34,6 +34,21 @@ class _FakeResponse:
         return False
 
 
+class _ChunkedContent:
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    async def iter_chunked(self, _size):
+        for chunk in self.chunks:
+            yield chunk
+
+
+class _ChunkedResponse(_FakeResponse):
+    def __init__(self, chunks, error=None):
+        super().__init__(b"", error=error)
+        self.content = _ChunkedContent(chunks)
+
+
 class _FakeSession:
     def __init__(self, response, calls, **kwargs):
         self.response = response
@@ -224,6 +239,18 @@ class LocalSynthClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(url, "http://127.0.0.1:8101/synthesize")
         self.assertEqual(request["json"], {"text": "欢迎收听", "speed": 1.1})
         self.assertEqual(session_kwargs["timeout"].total, self.radio.LOCAL_TTS_TIMEOUT)
+
+    async def test_local_synth_consumes_all_chunked_audio_before_normalizing(self):
+        calls = []
+        response = _ChunkedResponse([b"first-audio-chunk", b"second-audio-chunk"])
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(self.radio, "LOCAL_TTS_URL", "http://127.0.0.1:8101"), \
+                patch.object(self.radio.aiohttp, "ClientSession",
+                             lambda **kwargs: _FakeSession(response, calls, **kwargs)), \
+                patch.object(self.radio, "normalize_speech", return_value=b"MP3") as normalize:
+            target = Path(directory) / "voice.mp3"
+            self.assertTrue(await self.radio.local_synth("欢迎收听", target))
+        normalize.assert_called_once_with(b"first-audio-chunksecond-audio-chunk")
 
     async def test_disabled_local_tts_never_opens_a_session(self):
         with patch.object(self.radio, "LOCAL_TTS_URL", ""), \
