@@ -237,7 +237,7 @@
 
 ### 当前阻塞与待确认
 
-- T-06/T-25：本机没有运行中的 Docker daemon（`/Users/wilson/.docker/run/docker.sock` 不存在），因此不能声称镜像可构建、Compose 可启动或 healthcheck 通过。最新复核：`docker compose config` 通过，`docker info` 仍因 socket 不存在退出 1。
+- T-06/T-25：Docker daemon 已恢复，但镜像构建仍被 Docker Hub registry 网络阻塞：`docker compose build --no-cache` 两次在 `auth.docker.io` 超时，宿主机 curl 同样失败；因此仍不能声称镜像可构建、Compose 可启动或 healthcheck 通过。
 - T-04：需要产品确认原始语音诊断保留时长；当前默认不保留，诊断开关为显式配置。
 - T-12：需要带模型文件的 ASR 运行时完成一次合法 WAV 与超限 WAV 的真实 HTTP 探针。
 - T-20：需要项目负责人确认各音乐/歌词来源授权和公开展示边界；未确认来源在 Compose 默认关闭完整歌词。
@@ -263,5 +263,6 @@
 - 2026-10-04：恢复目标再次启动后 Docker Desktop 报告残留进程 PID 25495；通过错误窗口的“Stop processes”清理后，启动重新停在 vmnetd 管理员授权提示，`docker info` 仍失败。不能代替用户输入管理员凭据或接受该特权授权。
 - 2026-10-04：恢复后第二次审计仍见 `com.docker.backend`、Docker Desktop 进程和等待 vmnetd 特权授权的 `osascript`，但 Docker socket 仍不存在；Compose 配置可解析，ASR 模型仍缺失。
 - 2026-10-04：恢复后第三次审计：vmnetd 授权等待进程已持续存在，`docker info` 仍退出 1，Compose config 仍通过，工作区干净且 ASR 模型仍缺失；恢复后的同一阻塞达到三轮。
+- 2026-10-04：Docker daemon 已恢复（`docker info` 成功），但两次 `docker compose build --no-cache` 均因拉取 `python:3.12-slim` 时访问 `auth.docker.io` 超时失败；宿主机对 Docker Hub registry/auth 的 curl 同样超时。T-06/T-25 的阻塞已从 daemon 权限转为外部 registry 网络不可达。
 - 2026-10-04：补齐磁盘 warn/critical 结构化告警和 TTS 拒绝路径，T-26 达到代码级验收。
 - 2026-10-04：提取共享 WAV 校验器供后端/ASR 使用，并修正 ASR Dockerfile 的根目录 build context 路径；ASR 真实运行探针仍受 Docker daemon 和模型文件阻塞。
