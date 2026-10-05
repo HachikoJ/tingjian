@@ -557,7 +557,7 @@ function advance(allowAuto = true, recovering = false) {
   if (recovering) scheduleRecommendation();
   else if (continues) {
     if (quotaUntil > Date.now()) scheduleRecommendation(0);
-    else generateShow();
+    else generateShow({ preparationAnnouncement: true });
   }
 }
 function previous() {
@@ -653,7 +653,7 @@ async function recoverSong() {
     await failureAndContinue(error.status || 'temporary', error.message, error.retry_after);
   } finally { if (recoveryRequest === controller) recoveryRequest = null; renderPlayback(); }
 }
-async function generateShow({ replace = false, seed = '' } = {}) {
+async function generateShow({ replace = false, seed = '', preparationAnnouncement = false } = {}) {
   if (generation && !replace) return;
   if (quotaUntil > Date.now()) {
     if (current()) await failureAndContinue('limited', '音源请求额度暂未恢复，将尝试下一首可用推荐。', Math.ceil((quotaUntil - Date.now()) / 1000));
@@ -666,12 +666,22 @@ async function generateShow({ replace = false, seed = '' } = {}) {
   programmeVersion++;
   clearNotice();
   const controller = new AbortController(), theme = selected;
-  generation = controller; renderPlayback();
+  generation = controller;
+  let preparation = null;
+  if (preparationAnnouncement) {
+    const message = '这一期节目结束了，小蓝正在准备下一期，请稍等片刻，音乐马上回来。';
+    mode = 'announcement'; playing = true;
+    notify(message); addMessage('小蓝', message); renderPlayback();
+    preparation = announce('preparing', message);
+  } else {
+    renderPlayback();
+  }
   try {
     const data = await request('/api/show', { exclude: recent, theme: theme.name, recommendation: recommendations?.request(seed) }, controller);
     if (controller.signal.aborted) return;
     const items = normalizeItems(data.items);
     if (!items.length) throw new Error('这一期还没有可播放的内容，请重试。');
+    if (preparation && !await preparation) return;
     programmeVersion++;
     chatRequest?.abort();
     interrupt = null; queue = items; index = 0;

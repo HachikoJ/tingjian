@@ -235,6 +235,21 @@ async (page) => {
   check(availabilityCalls === beforeLongCooldownAvailability, '640-second cooldown never probes availability early');
   await page.locator('#stop').click();
 
+  // 正常一期结束后，下一期生成期间也要有明确的语音提示，不能静默等待。
+  showDelay = 700; showFailure = null; availabilityStatus = 'ready'; songIds = ['one', 'two', 'three', 'four'];
+  await reset();
+  await page.evaluate(() => { document.querySelector('#auto').checked = true; });
+  await page.locator('#generate').click();
+  await page.waitForFunction(() => document.querySelector('audio').src.includes('/one.mp3'));
+  for (const title of ['two', 'three', 'four']) {
+    await page.locator('audio').dispatchEvent('ended');
+    await page.waitForFunction(name => document.querySelector('audio').src.includes(`/${name}.mp3`), title);
+  }
+  await page.locator('audio').dispatchEvent('ended');
+  await page.waitForFunction(() => window.playEvents.some(event => event.url.includes('/announcement/preparing.mp3')));
+  check((await page.locator('#show-status').textContent()).includes('准备节目'), 'next programme generation is visibly announced');
+  await page.waitForFunction(() => document.querySelector('audio').src.includes('/one.mp3'), null, { timeout: 6000 });
+
   // 用户点击开始后切到后台：节目加载完成必须自动续播，不能再要一次点击。
   showDelay = 900; showFailure = null; resolveStatus = 'unavailable'; availabilityStatus = 'ready';
   songIds = ['background'];
@@ -267,5 +282,5 @@ async (page) => {
   check(await page.evaluate(() => document.querySelector('#notice').hidden), 'returning to the page clears the autoplay-blocked notice');
 
   check(errors.length === 0, `page errors: ${errors.join(', ')}`);
-  return { audibleReasons: ['limited', 'unavailable', 'temporary'], announcementBeforeNext: true, missingRequestNotice: true, pauseUnloadAndResumePosition: true, cancelledAnnouncement: true, quotaResume: true, noEarlyQuotaRequests: true, pauseCancelsWait: true, pagehideRelease: true, emptyQueueRequestRecovery: true, temporaryAvailabilityBackoff: true, abortPendingGenerationAndIntent: true, cooldownLocalPeriod: true, cooldownManifestFallback: true, backgroundAutoplay: true, backgroundVisibleRetry: true, showCalls, resolveCalls, availabilityCalls, cooldownManifestCalls, errors };
+  return { audibleReasons: ['limited', 'unavailable', 'temporary', 'preparing'], announcementBeforeNext: true, nextProgrammeAnnouncement: true, missingRequestNotice: true, pauseUnloadAndResumePosition: true, cancelledAnnouncement: true, quotaResume: true, noEarlyQuotaRequests: true, pauseCancelsWait: true, pagehideRelease: true, emptyQueueRequestRecovery: true, temporaryAvailabilityBackoff: true, abortPendingGenerationAndIntent: true, cooldownLocalPeriod: true, cooldownManifestFallback: true, backgroundAutoplay: true, backgroundVisibleRetry: true, showCalls, resolveCalls, availabilityCalls, cooldownManifestCalls, errors };
 }
