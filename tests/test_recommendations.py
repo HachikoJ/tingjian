@@ -52,6 +52,14 @@ class RecommendationSelection(unittest.TestCase):
             self.assertFalse(set(recent) & {row["title"] for row in result})
             self.assertFalse(meta["recent_relaxed"])
 
+    def test_extended_recent_window_keeps_fifty_tracks_out_of_new_episode(self):
+        library = [song(i) for i in range(80)]
+        recent = [row["title"] for row in library[:50]]
+        result, meta = self.pick(library, exclude=recent)
+        self.assertEqual(len(result), 4)
+        self.assertFalse(set(recent) & {row["title"] for row in result})
+        self.assertFalse(meta["recent_relaxed"])
+
     def test_small_catalog_reuses_oldest_recent_first(self):
         library = [song(i) for i in range(8)]
         recent = [row["title"] for row in library]

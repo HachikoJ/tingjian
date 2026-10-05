@@ -196,6 +196,14 @@ class FrontendContract(unittest.IsolatedAsyncioTestCase):
         self.assertIn("tingjian:record-ready", record_motion)
         self.assertNotIn("revealFallback", record_motion)
 
+    def test_recent_song_exclusion_is_persistent_and_includes_current_queue(self):
+        app = (ROOT / "backend" / "static" / "app.js").read_text()
+        self.assertIn("const RECENT_LIMIT = 50", app)
+        self.assertIn("localStorage.getItem(storageKey", app)
+        self.assertIn("function episodeExclude()", app)
+        self.assertIn("exclude: episodeExclude()", app)
+        self.assertIn(".slice(-RECENT_LIMIT)", app)
+
     async def test_show_keeps_theme_and_song_text_contract_when_tts_unavailable(self):
         library = [{"title": "Contract Song", "rel": "s/netease/123.mp3"}]
         with patch.object(radio, "fetch_library", return_value=library), \

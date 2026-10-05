@@ -9,7 +9,20 @@ const demo = new URLSearchParams(location.search).get('demo') === '1';
 let selected = themes.find(theme => theme.name === document.documentElement.dataset.scheduledTheme) || scheduledTheme(themes);
 let activeTheme = selected;
 let followSystemTime = true;
-let queue = [], index = -1, interrupt = null, recent = [];
+const RECENT_LIMIT = 50;
+function loadRecentTitles() {
+  try {
+    const storageKey = demo ? 'tingjian.demo.library.v1' : 'tingjian.library.v1';
+    const stored = JSON.parse(localStorage.getItem(storageKey) || 'null');
+    const history = Array.isArray(stored?.history) ? stored.history : [];
+    return history.slice().reverse()
+      .filter(entry => entry && typeof entry.title === 'string' && entry.title.trim())
+      .map(entry => entry.title.slice(0, 500))
+      .filter((title, i, all) => all.indexOf(title) === i)
+      .slice(-RECENT_LIMIT);
+  } catch { return []; }
+}
+let queue = [], index = -1, interrupt = null, recent = loadRecentTitles();
 let playing = false, mode = 'none', textPosition = 0, textDuration = 0;
 let timer = null, lastTick = 0, nextSeek = 0, mediaGeneration = 0;
 let mediaRetryUsed = false, mediaRetryTimer = null, failedGeneration = -1;
@@ -39,6 +52,10 @@ function formatTime(value) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 function current() { return interrupt ? interrupt.items[interrupt.index] : queue[index]; }
+function episodeExclude() {
+  const queued = queue.filter(item => item?.kind === 'song').map(item => item.title);
+  return [...new Set([...recent, ...queued])].slice(-100);
+}
 function position() { return mode === 'text' ? textPosition : audio.currentTime || 0; }
 function notify(message, retry = null) {
   $('notice-text').textContent = message;
@@ -680,7 +697,7 @@ async function generateShow({ replace = false, seed = '', preparationAnnouncemen
     renderPlayback();
   }
   try {
-    const data = await request('/api/show', { exclude: recent, theme: theme.name, recommendation: recommendations?.request(seed) }, controller);
+    const data = await request('/api/show', { exclude: episodeExclude(), theme: theme.name, recommendation: recommendations?.request(seed) }, controller);
     if (controller.signal.aborted) return;
     const items = normalizeItems(data.items);
     if (!items.length) throw new Error('这一期还没有可播放的内容，请重试。');
@@ -822,7 +839,7 @@ audio.addEventListener('playing', () => {
   const item = current();
   if (item?.kind === 'song') { consecutiveUnavailable = 0; item.unavailable = false; }
   if (item?.kind === 'song' && item !== lastRecentItem) {
-    recent = [...recent.filter(title => title !== item.title), item.title].slice(-30);
+    recent = [...recent.filter(title => title !== item.title), item.title].slice(-RECENT_LIMIT);
     lastRecentItem = item;
   }
   listening?.recordPlay(); renderPlayback();
