@@ -1166,6 +1166,38 @@ INTENT_ACTIONS = (
     '没有话说就回空字符串。'
 )
 
+_DIRECT_SONG_COMMAND = re.compile(
+    r"^(?:请|帮我|麻烦)?\s*(?:播放|点播|放|我想听|想听|听|来一首|来首)\s*"
+    r"(?:歌曲)?\s*(?P<title>《[^》]{1,500}》|[^。！？!?]+?)\s*[。！？!?，,]*$"
+)
+
+
+def _direct_song_request(message, library):
+    """Extract an explicit song request without depending on the LLM."""
+    msg = str(message or "").strip()
+    if not msg:
+        return None
+    direct = _DIRECT_SONG_COMMAND.fullmatch(msg)
+    candidate = direct.group("title").strip("《》 ") if direct else msg
+    if not candidate:
+        return None
+    # A bare exact catalog title is unambiguous enough to skip intent parsing.
+    hit = catalog_match(library, candidate)
+    if hit:
+        info = identity(hit)
+        return {"actions": [{"type": "play_song", "title": info["title"],
+                              "artist": info.get("artist", "")}]}
+    if not direct:
+        return None
+    # Accept the common “歌手的歌名” form even when the local catalog is
+    # temporarily empty; verify_song remains the final availability check.
+    artist, title = "", candidate
+    match = re.fullmatch(r"(.{1,120}?)\s*(?:的|演唱的|唱的)\s*(.{1,400})", candidate)
+    if match:
+        possible_artist, possible_title = match.groups()
+        artist, title = possible_artist.strip(), possible_title.strip()
+    return {"actions": [{"type": "play_song", "title": title, "artist": artist}]}
+
 @app.post("/api/intent")
 async def api_intent(req: IntentReq):
     try:
@@ -1193,13 +1225,12 @@ async def api_intent(req: IntentReq):
             "没有指定歌手就留空，不猜原唱。不承诺找到或播放成功，系统会实际检索验证。\n"
             f"可选歌单:\n{titles}\n\n"
             '输出 JSON: {"reply":"口播文本或空","actions":[动作对象...]}')
-    quoted = re.fullmatch(r"(?:请|帮我|麻烦)?\s*(?:播放|点播|放|我想听|想听|听)\s*《([^》]{1,500})》[。！!\s]*", msg)
+    direct_song = _direct_song_request(msg, library)
     try:
-        raw = ({"actions": [{"type": "play_song", "title": quoted.group(1), "artist": ""}]}
-               if quoted else await llm_json_async(user, max_tokens=700))
+        raw = direct_song if direct_song else await llm_json_async(user, max_tokens=700)
     except Exception as e:
         print("intent LLM 失败:", type(e).__name__)
-        raw = {"reply": f"嗯，你说的是「{msg}」吗？我接着放歌陪你。", "actions": []}
+        raw = direct_song or {"reply": f"嗯，你说的是「{msg}」吗？我接着放歌陪你。", "actions": []}
     if not isinstance(raw, dict):
         raw = {}
     reply = str(raw.get("reply") or "").strip()[:1000]

@@ -102,6 +102,29 @@ class SourceAPI(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(item["url"].endswith("?stream=1"))
         resolve.assert_awaited_once()
 
+    async def test_bare_catalog_song_bypasses_intent_llm(self):
+        library = [{"title": "周杰伦 - 晴天", "rel": "s/netease/1.mp3"}]
+        matched = {**library[0], "artist": "周杰伦", "source": "netease", "id": "1",
+                   "lyric_id": "1", "_verified": True}
+        with patch.object(radio, "fetch_library", return_value=library), \
+                patch.object(radio, "llm_json_async", side_effect=AssertionError("LLM should not run")), \
+                patch.object(radio, "verify_song", new=AsyncMock(return_value={"status": "available", "song": matched})):
+            status, body = await request("/api/intent", {"message": "晴天"})
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(next(item["title"] for item in result["items"] if item["kind"] == "song"), "周杰伦 - 晴天")
+
+    async def test_explicit_artist_song_command_bypasses_intent_llm(self):
+        matched = {"title": "周杰伦 - 晴天", "artist": "周杰伦", "source": "netease", "id": "1",
+                   "lyric_id": "1", "rel": "s/netease/1.mp3", "_verified": True}
+        with patch.object(radio, "fetch_library", return_value=[]), \
+                patch.object(radio, "llm_json_async", side_effect=AssertionError("LLM should not run")), \
+                patch.object(radio, "verify_song", new=AsyncMock(return_value={"status": "available", "song": matched})) as resolve:
+            status, body = await request("/api/intent", {"message": "请播放周杰伦的晴天"})
+        self.assertEqual(status, 200)
+        self.assertTrue(any(item["kind"] == "song" for item in json.loads(body)["items"]))
+        self.assertEqual(resolve.call_args.args[0]["artist"], "周杰伦")
+
     async def test_recovery_preserves_failed_identifiers_and_reports_quota(self):
         with patch.object(radio, "verify_song", new=AsyncMock(return_value={"status": "limited", "retry_after": 30})) as resolve:
             status, body = await request("/api/playback/resolve", {"title": "罗大佑 - 童年", "source": "joox", "id": "old", "exclude": [{"source": "joox", "id": "old"}]})
