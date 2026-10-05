@@ -30,7 +30,7 @@ class RecommendationSelection(unittest.TestCase):
 
     def test_all_library_entries_participate_beyond_eighty(self):
         library = [song(i) for i in range(130)]
-        result, _ = self.pick(library, exclude=[row["title"] for row in library[:126]])
+        result, _ = self.pick(library, exclude=[row["title"] for row in library[:126]], count=4)
         self.assertEqual({row["title"] for row in result}, {row["title"] for row in library[126:]})
 
     def test_artist_title_dedup_across_sources_preserves_other_artists(self):
@@ -46,7 +46,7 @@ class RecommendationSelection(unittest.TestCase):
         library = [song(i, artist=f"Artist {i % 8}") for i in range(80)]
         recent = [row["title"] for row in library[:30]]
         for seed in range(50):
-            result, meta = select_songs(library, "午后咖啡", recent, rng=random.Random(seed))
+            result, meta = select_songs(library, "午后咖啡", recent, count=4, rng=random.Random(seed))
             self.assertEqual(len({track_key(row) for row in result}), 4)
             self.assertEqual(len({artist_of(row) for row in result}), 4)
             self.assertFalse(set(recent) & {row["title"] for row in result})
@@ -56,14 +56,21 @@ class RecommendationSelection(unittest.TestCase):
         library = [song(i) for i in range(80)]
         recent = [row["title"] for row in library[:50]]
         result, meta = self.pick(library, exclude=recent)
-        self.assertEqual(len(result), 4)
+        self.assertEqual(len(result), 8)
         self.assertFalse(set(recent) & {row["title"] for row in result})
+        self.assertFalse(meta["recent_relaxed"])
+
+    def test_partial_recent_history_shortens_instead_of_repeating_recent_tracks(self):
+        library = [song(i) for i in range(5)]
+        result, meta = self.pick(library, exclude=[library[0]["title"]])
+        self.assertEqual(len(result), 4)
+        self.assertNotIn(library[0]["title"], [row["title"] for row in result])
         self.assertFalse(meta["recent_relaxed"])
 
     def test_small_catalog_reuses_oldest_recent_first(self):
         library = [song(i) for i in range(8)]
         recent = [row["title"] for row in library]
-        result, meta = self.pick(library, exclude=recent)
+        result, meta = self.pick(library, exclude=recent, count=4)
         self.assertEqual([row["title"] for row in result], recent[:4])
         self.assertTrue(meta["recent_relaxed"])
         self.assertEqual(meta["recent_relaxed_count"], 4)
@@ -129,7 +136,7 @@ class RecommendationSelection(unittest.TestCase):
 
     def test_limited_artists_relax_without_duplicate_songs(self):
         result, meta = self.pick([song(i, "Only Artist") for i in range(6)])
-        self.assertEqual(len({track_key(row) for row in result}), 4)
+        self.assertEqual(len({track_key(row) for row in result}), 6)
         self.assertTrue(meta["artist_limit_relaxed"])
 
     def test_curated_scenes_cover_current_catalog_and_all_six_themes(self):
@@ -182,7 +189,7 @@ class RecommendationAPI(unittest.IsolatedAsyncioTestCase):
             status, data = await self.show(library, lambda _: response)
             self.assertEqual(status, 200)
             songs = [row for row in data["items"] if row["kind"] == "song"]
-            self.assertEqual(len({row["title"] for row in songs}), 4)
+            self.assertEqual(len({row["title"] for row in songs}), 5)
             self.assertTrue(data["meta"]["recommendation"]["narration_fallback"])
             self.assertTrue(all("recommendation" in row for row in songs))
 
@@ -223,7 +230,7 @@ class RecommendationAPI(unittest.IsolatedAsyncioTestCase):
         def narrate(prompt):
             prompts.append(prompt)
             return {"introductions": ["引介"] * 4}
-        status, _ = await self.show([song(i) for i in range(5)], narrate, {
+        status, _ = await self.show([song(i) for i in range(4)], narrate, {
             "recommendation": {"personalize": True, "favorites": ["Private favorite"],
                                "history": ["Private history"], "disliked": ["Private dislike"]}})
         self.assertEqual(status, 200)

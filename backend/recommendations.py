@@ -25,7 +25,7 @@ def track_key(song):
     return (artist_of(song), normalize(name))
 
 
-def select_songs(library, theme, exclude=(), signals=None, profile=None, count=4, rng=None):
+def select_songs(library, theme, exclude=(), signals=None, profile=None, count=8, rng=None):
     """Fuse factual channels, preserving exploration and hard dislike exclusions.
 
     Recent arrays are oldest-first. Only when unseen songs run out are older
@@ -85,6 +85,12 @@ def select_songs(library, theme, exclude=(), signals=None, profile=None, count=4
         rng.shuffle(candidates)
 
     target = min(max(1, count), len(eligible))
+    fresh_count = sum(1 for song in eligible if normalize(song["title"]) not in recent)
+    # A longer episode must not force a just-played song back into the queue
+    # when a small catalog still has fresh tracks. Reuse older tracks only
+    # after the fresh pool is completely exhausted.
+    if fresh_count:
+        target = min(target, fresh_count)
     selected, used, artist_counts, chosen_channels = [], set(), Counter(), Counter()
     recent_relaxed = 0
     artist_relaxed = False

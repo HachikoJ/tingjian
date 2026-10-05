@@ -487,7 +487,7 @@ async def post_provider(req):
             return b"".join(chunks)
 
 
-async def llm_json_async(user_text, max_tokens=900):
+async def llm_json_async(user_text, max_tokens=1400):
     data = json.loads(await post_provider(llm_request(user_text, max_tokens)))
     return json.loads(data["choices"][0]["message"]["content"])
 
@@ -1408,6 +1408,7 @@ import random as _random
 _RECENT_FILE = DATA_DIR / "radio_recent.json"
 _EPISODE_CACHE = {"text": "", "t": 0.0}      # 当前一期 (播完请求 ?next=1 换新)
 _RECENT_MAX = 60
+MIXED_EPISODE_SONG_COUNT = 8
 
 def _load_recent():
     try:
@@ -1479,7 +1480,7 @@ async def _make_mixed_episode_inner():
     cand_text = "\n".join(cands[:60])
     ph = profile_hint(load_profile())
     user = (f"现在约{tod}，{tod_note}。给这台一直播放的床头电台编一期节目（《{theme['name']}》风格：{theme['brief']}）。"
-            f"从下面候选里选 3~4 首歌（可本地可网易，尽量多样），每首歌前配一句自然口播引介，"
+            f"从下面候选里选 {MIXED_EPISODE_SONG_COUNT} 首歌（可本地可网易，尽量多样），每首歌前配一句自然口播引介，"
             f"开场先有一句暖场（可呼应听众口味画像），歌曲之间口播要连贯串场，像真电台。"
             f"口播 25~60 字，别啰嗦，别说空话。最近播过的不选（未出现在候选即已排除）。\n\n"
             f"{ph}\n候选:\n{cand_text}\n\n"
@@ -1500,7 +1501,7 @@ async def _make_mixed_episode_inner():
         segs.append(("talk", str(raw["open"])[:1000]))
     chosen = 0
     for it in (raw.get("items") or [])[:8]:
-        if chosen >= 4:
+        if chosen >= MIXED_EPISODE_SONG_COUNT:
             break
         t = (it.get("title") or "").strip()
         if not t:
@@ -1528,7 +1529,7 @@ async def _make_mixed_episode_inner():
         chosen += 1
 
     if chosen == 0 and library:
-        picks = _random.sample(library, min(3, len(library)))
+        picks = _random.sample(library, min(MIXED_EPISODE_SONG_COUNT, len(library)))
         results = await asyncio.gather(*(verify_song(song) for song in picks))
         segs = [("talk", f"{tod}，欢迎回来。")]
         for result in results:
@@ -1638,7 +1639,7 @@ def _ncm_resolve(title: str, artist: str = ""):
 @app.get("/api/radio/playlist")
 async def api_radio_playlist(next_ep: int = 0):
     """连续混合电台: EasyInput 一期播完请求 ?next=1 生成新一期.
-    无参: 返回当前一期 (首次调用自动生成). 每期 3~4 首歌(本地曲库+网易云喜欢池),
+    无参: 返回当前一期 (首次调用自动生成). 每期目标 8 首歌(本地曲库+网易云喜欢池),
     歌间有主持人口播, 带防重."""
     if next_ep or not _EPISODE_CACHE["text"]:
         try:
