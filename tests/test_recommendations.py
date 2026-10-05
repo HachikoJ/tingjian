@@ -180,6 +180,18 @@ class RecommendationAPI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(set(urls)), 2)
             self.assertEqual({url.split("?")[0].rsplit("/", 1)[-1] for url in urls}, {"11.mp3", "22.mp3"})
 
+    async def test_show_targets_eight_songs_when_enough_candidates_are_available(self):
+        library = [song(i) for i in range(10)]
+        status, data = await self.show(
+            library,
+            lambda _: {"introductions": ["引介"] * 8, "closing": ""},
+        )
+        self.assertEqual(status, 200)
+        songs = [row for row in data["items"] if row["kind"] == "song"]
+        self.assertEqual(len(songs), 8)
+        self.assertEqual(len({row["title"] for row in songs}), 8)
+        self.assertEqual(data["meta"]["recommendation"]["count"], 8)
+
     async def test_model_cannot_change_duplicate_or_reorder_songs(self):
         library = [song(i) for i in range(5)]
         responses = [{"show": [{"type": "song", "title": "Invented"}]},
