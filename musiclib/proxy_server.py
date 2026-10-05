@@ -64,6 +64,10 @@ _play_cache_lock = Lock()
 _recording_cache = OrderedDict()
 API_LIMIT = 45
 API_WINDOW = 300
+# Playlist/playback resolution must leave room for the first song's lyric
+# request.  This is a reserve inside the same rolling upstream budget, not an
+# extra allowance; lyric requests are the only callers allowed to consume it.
+LYRIC_QUOTA_RESERVE = max(1, int(os.getenv("GD_LYRIC_QUOTA_RESERVE", "3")))
 API_CACHE_SIZE = 512
 _quota = RollingQuota(default_quota_path(), API_LIMIT, API_WINDOW)
 _api_cache = OrderedDict()
@@ -89,13 +93,14 @@ def _check_cancelled():
         raise ResolveFailure("cancelled")
 
 
-def _quota_state(reserve=False, cooldown=0):
+def _quota_state(reserve=False, cooldown=0, reserve_limit=0):
     global _emergency_cooldown_until
     if cooldown:
         _emergency_cooldown_until = max(_emergency_cooldown_until, time.monotonic() + cooldown)
     emergency_wait = max(0, math.ceil(_emergency_cooldown_until - time.monotonic()))
     try:
-        result = _quota.inspect(reserve=reserve and not emergency_wait, cooldown=cooldown)
+        result = _quota.inspect(reserve=reserve and not emergency_wait, cooldown=cooldown,
+                                reserve_limit=reserve_limit)
         if emergency_wait:
             result.update(status="limited", retry_after=max(emergency_wait, result["retry_after"]))
         return result
@@ -131,7 +136,8 @@ def http_get(url, tries=1, timeout=PLAY_TIMEOUT):
         pending = _api_pending.get(url)
         if pending is None:
             _check_cancelled()
-            if _quota_state(reserve=True)["status"] == "limited":
+            reserve_limit = 0 if kind == "lyric" else LYRIC_QUOTA_RESERVE
+            if _quota_state(reserve=True, reserve_limit=reserve_limit)["status"] == "limited":
                 return 429, b""
             pending = _api_pending[url] = Future()
             owner = True
@@ -188,8 +194,8 @@ def http_get(url, tries=1, timeout=PLAY_TIMEOUT):
             pending.set_result(result)
 
 
-def _retry_after():
-    return max(1, _quota_state()["retry_after"])
+def _retry_after(reserve_limit=0):
+    return max(1, _quota_state(reserve_limit=reserve_limit)["retry_after"])
 
 
 @app.get("/availability")
@@ -206,7 +212,8 @@ def _api_data(kind, source, deadline, **params):
     code, body = http_get(f"{API}?{query}", timeout=min(PLAY_TIMEOUT, remaining))
     _check_cancelled()
     if code == 429:
-        raise ResolveFailure("limited", _retry_after())
+        reserve_limit = 0 if kind == "lyric" else LYRIC_QUOTA_RESERVE
+        raise ResolveFailure("limited", _retry_after(reserve_limit))
     if time.monotonic() >= deadline:
         raise ResolveFailure("temporary")
     if code == 400 and body == b"unsupported source":

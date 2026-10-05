@@ -180,13 +180,25 @@ class SharedQuota(unittest.TestCase):
         proxy._unsupported.clear()
 
     def test_search_lyrics_and_urls_share_quota_and_cache(self):
-        with patch.object(proxy._quota, "limit", 3), patch.object(proxy.urllib.request, "urlopen", side_effect=lambda *a, **k: response({})) as fetch:
+        # Three ordinary upstream calls are admitted while the protected lyric
+        # slice remains available to the first song's lyric request.
+        with patch.object(proxy._quota, "limit", 6), patch.object(proxy.urllib.request, "urlopen", side_effect=lambda *a, **k: response({})) as fetch:
             for kind in ("search", "lyric", "url"):
                 url = proxy.API + "?types=" + kind + "&source=netease"
                 self.assertEqual(proxy.http_get(url)[0], 200)
                 self.assertEqual(proxy.http_get(url)[0], 200)
             self.assertEqual(proxy.http_get(proxy.API + "?types=search&source=kuwo")[0], 429)
         self.assertEqual(fetch.call_count, 3)
+
+    def test_ordinary_resolution_leaves_lyric_reserve(self):
+        with patch.object(proxy._quota, "limit", 5), patch.object(proxy.urllib.request, "urlopen", side_effect=lambda *a, **k: response({})) as fetch:
+            self.assertEqual(proxy.http_get(proxy.API + "?types=search&id=1")[0], 200)
+            self.assertEqual(proxy.http_get(proxy.API + "?types=url&id=2")[0], 200)
+            self.assertEqual(proxy.http_get(proxy.API + "?types=url&id=3")[0], 429)
+            for index in range(3):
+                self.assertEqual(proxy.http_get(proxy.API + f"?types=lyric&id={index}")[0], 200)
+            self.assertEqual(proxy.http_get(proxy.API + "?types=lyric&id=last")[0], 429)
+        self.assertEqual(fetch.call_count, 5)
 
     def test_429_is_not_retried_and_blocks_other_sources(self):
         error = urllib.error.HTTPError("url", 429, "limit", {"Retry-After": "30"}, io.BytesIO())
@@ -198,8 +210,10 @@ class SharedQuota(unittest.TestCase):
     def test_exact_45_per_rolling_300_seconds_persists_across_instances(self):
         with patch("musiclib.quota.time.time", return_value=1000), \
                 patch.object(proxy.urllib.request, "urlopen", side_effect=lambda *a, **k: response({})) as fetch:
-            for index in range(45):
+            for index in range(42):
                 self.assertEqual(proxy.http_get(proxy.API + "?types=search&id=" + str(index))[0], 200)
+            for index in range(3):
+                self.assertEqual(proxy.http_get(proxy.API + "?types=lyric&id=" + str(index))[0], 200)
             self.assertEqual(proxy.http_get(proxy.API + "?types=url&id=46")[0], 429)
             self.assertEqual(fetch.call_count, 45)
             self.assertEqual(proxy.availability(), {"status": "limited", "remaining": 0, "retry_after": 300})
