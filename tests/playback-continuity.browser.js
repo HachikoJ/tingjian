@@ -109,6 +109,8 @@ async (page) => {
   await reset();
   await page.locator('#generate').click();
   check(await page.waitForFunction(() => window.autoplayUnlocked), 'start click primes browser playback permission');
+  await page.waitForFunction(() => window.playEvents.some(event => event.url.includes('/announcement/starting.mp3')));
+  check((await page.locator('#show-status').textContent()).includes('准备节目'), 'initial programme generation is audibly announced');
   await page.waitForFunction(() => window.playEvents.some(event => event.url.includes('/announcement/limited.mp3')));
   check((await page.locator('audio').getAttribute('src') || '').startsWith('blob:'), 'failed audio is replaced by the inaudible relay during announcement');
   check((await page.locator('#track-title').textContent()).includes('指定歌曲'), 'reason announcement precedes next track');
@@ -150,6 +152,7 @@ async (page) => {
   showFailure = 'limited'; showRetryAfter = 8; await reset(); await page.locator('#generate').click();
   await page.waitForFunction(() => ['等待自动续播', '小蓝陪你聊一会儿'].includes(document.querySelector('#show-status').textContent));
   await page.waitForFunction(() => window.playEvents.some(event => event.url.includes('/api/playback/cooldown/')));
+  const startingBeforeQuotaReload = await page.evaluate(() => window.playEvents.filter(event => event.url.includes('/announcement/starting.mp3')).length);
   const localHour = await page.evaluate(() => new Date().getHours());
   check((await page.locator('#queue').textContent() || '').includes('心情话题') === false, 'cooldown content stays outside the programme queue');
   const blockedShowCalls = showCalls, beforeAvailability = availabilityCalls;
@@ -166,6 +169,7 @@ async (page) => {
   check(!(localHour >= 18 || localHour < 5) || !cooldownIds.includes('morning'), 'evening cooldown excludes morning-only content');
   await page.waitForFunction(() => document.querySelector('audio').src.includes('/first.mp3'), null, { timeout: 12000 });
   check(availabilityCalls === beforeAvailability + 1 && showCalls === blockedShowCalls + 1, 'quota recovery checks availability once then auto-recommends');
+  check(await page.evaluate(count => window.playEvents.filter(event => event.url.includes('/announcement/starting.mp3')).length > count, startingBeforeQuotaReload), 'quota recovery announces programme preparation before reload');
 
   showRetryAfter = 2; showFailure = 'limited'; await reset(); await page.locator('#generate').click();
   await page.waitForFunction(() => ['等待自动续播', '小蓝陪你聊一会儿'].includes(document.querySelector('#show-status').textContent));
@@ -282,5 +286,5 @@ async (page) => {
   check(await page.evaluate(() => document.querySelector('#notice').hidden), 'returning to the page clears the autoplay-blocked notice');
 
   check(errors.length === 0, `page errors: ${errors.join(', ')}`);
-  return { audibleReasons: ['limited', 'unavailable', 'temporary', 'preparing'], announcementBeforeNext: true, nextProgrammeAnnouncement: true, missingRequestNotice: true, pauseUnloadAndResumePosition: true, cancelledAnnouncement: true, quotaResume: true, noEarlyQuotaRequests: true, pauseCancelsWait: true, pagehideRelease: true, emptyQueueRequestRecovery: true, temporaryAvailabilityBackoff: true, abortPendingGenerationAndIntent: true, cooldownLocalPeriod: true, cooldownManifestFallback: true, backgroundAutoplay: true, backgroundVisibleRetry: true, showCalls, resolveCalls, availabilityCalls, cooldownManifestCalls, errors };
+  return { audibleReasons: ['starting', 'limited', 'unavailable', 'temporary', 'preparing'], announcementBeforeNext: true, nextProgrammeAnnouncement: true, cooldownRecoveryAnnouncement: true, missingRequestNotice: true, pauseUnloadAndResumePosition: true, cancelledAnnouncement: true, quotaResume: true, noEarlyQuotaRequests: true, pauseCancelsWait: true, pagehideRelease: true, emptyQueueRequestRecovery: true, temporaryAvailabilityBackoff: true, abortPendingGenerationAndIntent: true, cooldownLocalPeriod: true, cooldownManifestFallback: true, backgroundAutoplay: true, backgroundVisibleRetry: true, showCalls, resolveCalls, availabilityCalls, cooldownManifestCalls, errors };
 }

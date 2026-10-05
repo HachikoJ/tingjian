@@ -449,7 +449,7 @@ async function scheduleRecommendation(delay = null) {
         rememberFailure('limited', data.retry_after);
         notify('音源请求额度暂未恢复，将在允许访问后自动继续。');
         scheduleRecommendation();
-      } else if (data.status === 'ready') generateShow();
+      } else if (data.status === 'ready') generateShow({ preparationAnnouncement: true });
       else {
         rememberFailure('temporary', data.retry_after);
         scheduleRecommendation(Math.max(15000, (Number(data.retry_after) || 0) * 1000));
@@ -653,7 +653,7 @@ async function recoverSong() {
     await failureAndContinue(error.status || 'temporary', error.message, error.retry_after);
   } finally { if (recoveryRequest === controller) recoveryRequest = null; renderPlayback(); }
 }
-async function generateShow({ replace = false, seed = '', preparationAnnouncement = false } = {}) {
+async function generateShow({ replace = false, seed = '', preparationAnnouncement = true } = {}) {
   if (generation && !replace) return;
   if (quotaUntil > Date.now()) {
     if (current()) await failureAndContinue('limited', '音源请求额度暂未恢复，将尝试下一首可用推荐。', Math.ceil((quotaUntil - Date.now()) / 1000));
@@ -669,10 +669,13 @@ async function generateShow({ replace = false, seed = '', preparationAnnouncemen
   generation = controller;
   let preparation = null;
   if (preparationAnnouncement) {
-    const message = '这一期节目结束了，小蓝正在准备下一期，请稍等片刻，音乐马上回来。';
+    const reason = queue.length || current() ? 'preparing' : 'starting';
+    const message = reason === 'preparing'
+      ? '这一期节目结束了，小蓝正在准备下一期，请稍等片刻，音乐马上回来。'
+      : '小蓝正在准备这一期节目，请稍等片刻，音乐马上开始。';
     mode = 'announcement'; playing = true;
     notify(message); addMessage('小蓝', message); renderPlayback();
-    preparation = announce('preparing', message);
+    preparation = announce(reason, message);
   } else {
     renderPlayback();
   }
