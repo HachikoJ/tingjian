@@ -2,7 +2,7 @@
 <html lang="zh-CN" class="theme-booting app-booting" data-appearance="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#17191c">
   <meta name="description" content="听间：小蓝主持的在线 AI 音乐电台，主题节目、点歌互动与连续播放。">
   <meta property="og:title" content="听间 Tingjian · AI 音乐电台">
@@ -20,8 +20,9 @@
   <link rel="stylesheet" href="lyrics.css?v=20260911-6">
   <link rel="stylesheet" href="recommendations.css?v=20260911-6">
   <link rel="stylesheet" href="quiet.css?v=20260917-1">
-  <script src="listening.js?v=20260911-6" defer></script>
-  <script src="app.js?v=20260912-2" type="module"></script>
+  <link rel="stylesheet" href="glass.css?v=20261201-1">
+  <script src="listening.js?v=20261110-1" defer></script>
+  <script src="app.js?v=20261110-3" type="module"></script>
 </head>
 <body id="top" class="quiet-ui">
   <a class="skip-link" href="#listening">跳到播放器</a>
@@ -34,7 +35,7 @@
           <div class="show-summary">
             <p class="show-status"><span class="status-dot" id="status-dot"></span><span id="show-status" aria-live="polite">准备就绪</span></p>
             <p class="selected-theme" id="show-theme">轻松 · 慢一点</p>
-            <div class="now-heading"><h2 id="now-title">午后咖啡</h2><div class="song-actions"><button class="icon-button favorite-action" id="favorite" aria-label="收藏当前歌曲" aria-pressed="false" data-tip="收藏当前歌曲" disabled><span class="icon" style="--icon:url(assets/Heart.svg)"></span></button><button class="icon-button" id="related" aria-label="生成同歌手延伸节目" data-tip="同歌手延伸" disabled><span class="icon" style="--icon:url(assets/Radio.svg)"></span></button><button class="icon-button" id="dislike" aria-label="少推荐这首" aria-pressed="false" data-tip="少推荐这首" disabled><span class="icon" style="--icon:url(assets/ThumbsDown.svg)"></span></button></div></div>
+            <div class="now-heading"><h2 id="now-title">午后咖啡</h2><div class="song-actions"><button class="icon-button favorite-action" id="favorite" aria-label="收藏当前歌曲" aria-pressed="false" data-tip="收藏当前歌曲" disabled><span class="icon" style="--icon:url(assets/Heart.svg)"></span></button><button class="icon-button" id="related" aria-label="生成同歌手延伸节目" data-tip="同歌手延伸" disabled><span class="icon" style="--icon:url(assets/Sparkles.svg)"></span></button><button class="icon-button" id="dislike" aria-label="少推荐这首" aria-pressed="false" data-tip="少推荐这首" disabled><span class="icon" style="--icon:url(assets/ThumbsDown.svg)"></span></button></div></div>
             <p class="recommendation-reason" id="recommendation-reason" hidden></p>
             <p class="show-slogan" id="show-slogan">忙里偷闲的一杯歌</p>
             <p class="host-byline">小蓝主持 <span>·</span> 音乐与片刻陪伴</p>
@@ -65,7 +66,7 @@
         </div>
         <div class="notice" id="notice" role="status" hidden><span id="notice-text"></span><button class="text-button" id="retry" hidden>重试</button><button class="icon-button" id="dismiss-notice" aria-label="关闭提示" data-tip="关闭提示"><span class="icon" style="--icon:url(assets/X.svg)"></span></button></div>
         <section class="theme-section" id="themes"><div class="section-heading"><h2>换一种心情</h2><span>主题电台</span></div><div class="theme-grid" id="theme-list" aria-label="选择节目主题"></div></section>
-        <section class="queue-section" id="queue-section"><div class="library-tabs" role="tablist" aria-label="收听记录"><button id="tab-queue" role="tab" aria-selected="true" aria-controls="panel-queue">本期节目</button><button id="tab-favorites" role="tab" aria-selected="false" aria-controls="panel-favorites" tabindex="-1">我的收藏</button><button id="tab-history" role="tab" aria-selected="false" aria-controls="panel-history" tabindex="-1">最近听过</button></div><div id="panel-queue" role="tabpanel" aria-labelledby="tab-queue"><div class="section-heading"><span id="queue-count">尚未开播</span></div><div class="queue-empty" id="queue-empty"><span class="icon" style="--icon:url(assets/ListMusic.svg)"></span><p>节目单尚未生成</p></div><ol class="queue" id="queue" aria-label="节目片段"></ol></div><div id="panel-favorites" role="tabpanel" aria-labelledby="tab-favorites" hidden><p class="library-meta">此浏览器 · 收藏</p><p class="library-empty" id="favorites-empty">还没有收藏的歌曲</p><ol class="library-list" id="favorites-list" aria-label="收藏的歌曲"></ol></div><div id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden><p class="library-meta">此浏览器 · 最近 50 首</p><p class="library-empty" id="history-empty">还没有收听记录</p><ol class="library-list" id="history-list" aria-label="最近听过的歌曲"></ol></div><p class="library-status" id="library-status" role="status"></p></section>
+        <section class="queue-section" id="queue-section"><div class="library-tabs" role="tablist" aria-label="收听记录"><button id="tab-queue" role="tab" aria-selected="true" aria-controls="panel-queue">本期节目</button><button id="tab-favorites" role="tab" aria-selected="false" aria-controls="panel-favorites" tabindex="-1">我的收藏</button><button id="tab-history" role="tab" aria-selected="false" aria-controls="panel-history" tabindex="-1">最近听过</button></div><div id="panel-queue" role="tabpanel" aria-labelledby="tab-queue"><div class="section-heading"><span id="queue-count">尚未开播</span></div><div class="queue-empty" id="queue-empty"><span class="icon" style="--icon:url(assets/ListMusic.svg)"></span><p>节目单尚未生成</p></div><ol class="queue" id="queue" aria-label="节目片段"></ol></div><div id="panel-favorites" role="tabpanel" aria-labelledby="tab-favorites" hidden><p class="library-meta">此浏览器 · 收藏</p><p class="library-empty" id="favorites-empty">还没有收藏的歌曲</p><ol class="library-list" id="favorites-list" aria-label="收藏的歌曲"></ol></div><div id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden><p class="library-meta">此浏览器 · 最近 300 首</p><p class="library-empty" id="history-empty">还没有收听记录</p><ol class="library-list" id="history-list" aria-label="最近听过的歌曲"></ol></div><p class="library-status" id="library-status" role="status"></p></section>
       </div>
       <aside class="conversation" id="conversation" aria-labelledby="chat-heading">
         <div class="section-heading"><h2 id="chat-heading">和小蓝聊聊</h2><span class="host-avatar small">蓝</span></div>

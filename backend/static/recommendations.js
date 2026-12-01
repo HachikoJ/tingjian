@@ -56,7 +56,12 @@ export function createRecommendationExperience(actions) {
     if (!enabled) {
       get('recommendation-settings').open = true;
       get('personalize').focus();
-      actions.notify('请先开启“按我的偏好选歌”，再设置少推荐歌曲。');
+      actions.notify('开启“按我的偏好选歌”后可少推荐此曲，详情见已展开的隐私说明。', () => {
+        enabled = true;
+        get('recommendation-settings').open = false;
+        persist();
+        toggleDislike();
+      }, '开启并少推荐');
       return;
     }
     const title = item.title.slice(0, 500);

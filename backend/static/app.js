@@ -1,6 +1,7 @@
 import { createLyricsExperience } from './lyrics.js?v=20260912-1';
 import { createRecommendationExperience } from './recommendations.js?v=20260911-6';
 import { createQuietLayout } from './layout.js?v=20260912-2';
+import { createProgrammePreloader } from './programme-preload.js?v=20261018-1';
 const { themes, scheduledTheme } = globalThis.TingjianThemeSchedule;
 
 const $ = id => document.getElementById(id);
@@ -9,7 +10,7 @@ const demo = new URLSearchParams(location.search).get('demo') === '1';
 let selected = themes.find(theme => theme.name === document.documentElement.dataset.scheduledTheme) || scheduledTheme(themes);
 let activeTheme = selected;
 let followSystemTime = true;
-const RECENT_LIMIT = 50;
+const RECENT_LIMIT = 300;
 function loadRecentTitles() {
   try {
     const storageKey = demo ? 'tingjian.demo.library.v1' : 'tingjian.library.v1';
@@ -29,8 +30,8 @@ let mediaRetryUsed = false, mediaRetryTimer = null, failedGeneration = -1;
 let recoveryRequest = null, recoveryState = null, consecutiveUnavailable = 0;
 let continuationTimer = null, continuityVersion = 0, availabilityRequest = null;
 let announcementAudio = null, finishAnnouncement = null, pausedOffset = 0;
-let cooldownAudio = null, cooldownRequest = null, finishCooldown = null;
-let cooldownItems = [], cooldownIndex = 0;
+let cachedRequest = null, limitAnnounced = false;
+let cachedFailures = [], cachedPlayed = [];
 let quotaUntil = 0, continuationFailure = null, pausedWaiting = false;
 let generation = null, chatRequest = null, retryAction = null;
 let programmeVersion = 0;
@@ -38,6 +39,40 @@ let muted = false, volume = .75;
 let relayUrl = '', playbackSession = false, autoplayBlocked = false;
 let listening, lyrics, recommendations;
 let lastRecentItem = null;
+let lastAdvance = -Infinity;
+const programmePreloader = createProgrammePreloader(async (body, controller) => {
+  if (body.prefetch && !demo) {
+    const timeout = setTimeout(() => controller.abort('timeout'), 10000);
+    try {
+      const response = await fetch('/api/playback/availability', { signal: controller.signal });
+      if (!response.ok) throw new Error('音源状态暂不可用');
+      const state = await response.json();
+      if (state.status !== 'ready') {
+        throw Object.assign(new Error('正在等待音源额度恢复'), { status: state.status === 'limited' ? 'limited' : 'temporary', retry_after: state.retry_after });
+      }
+    } finally { clearTimeout(timeout); }
+  }
+  const data = await request('/api/show', body, controller);
+  const items = normalizeItems(data.items);
+  if (!items.some(item => item.kind === 'song')) throw new Error('这一期还没有可播放的歌曲');
+  return { ...data, items };
+});
+
+function programmeKey(seed = '') {
+  const preferences = recommendations?.request(seed) || { personalize: false, seed };
+  return JSON.stringify({ theme: selected.name, personalize: preferences.personalize, favorites: preferences.favorites, disliked: preferences.disliked, seed });
+}
+function maybePrepareNext() {
+  if (!playbackSession || !playing || generation || chatRequest || interrupt || !current() || !['media', 'text'].includes(mode) || !$('auto').checked) return;
+  const key = programmeKey(), pending = programmePreloader.get(key);
+  if (pending && (pending.status !== 'failed' || pending.retryAt > Date.now())) return;
+  if (quotaUntil > Date.now()) return;
+  const remaining = queue.slice(index);
+  const songs = remaining.filter(item => item.kind === 'song').length;
+  const seconds = remaining.reduce((total, item, i) => total + (i === 0 && mode === 'media' && Number.isFinite(audio.duration) ? Math.max(0, audio.duration - position()) : item.duration || (item.kind === 'song' ? 180 : 10)), 0);
+  if (!current().cached && songs > 2 && seconds > 300) return;
+  programmePreloader.start(key, { exclude: episodeExclude(), theme: selected.name, recommendation: recommendations?.request(), prefetch: true });
+}
 
 function icon(name) {
   const span = document.createElement('span');
@@ -54,13 +89,14 @@ function formatTime(value) {
 function current() { return interrupt ? interrupt.items[interrupt.index] : queue[index]; }
 function episodeExclude() {
   const queued = queue.filter(item => item?.kind === 'song').map(item => item.title);
-  return [...new Set([...recent, ...queued])].slice(-100);
+  return [...new Set([...recent, ...queued])].slice(-500);
 }
 function position() { return mode === 'text' ? textPosition : audio.currentTime || 0; }
-function notify(message, retry = null) {
+function notify(message, retry = null, retryLabel = '重试') {
   $('notice-text').textContent = message;
   $('notice').hidden = false;
   retryAction = retry;
+  $('retry').textContent = retryLabel;
   $('retry').hidden = !retry;
 }
 function clearNotice() { $('notice').hidden = true; retryAction = null; }
@@ -111,11 +147,12 @@ function normalizeItems(items) {
     lyric_id: item.lyric_id == null ? '' : String(item.lyric_id),
     lyric_title: typeof item.lyric_title === 'string' ? item.lyric_title : '',
     requested: item.requested === true,
+    cached: item.cached === true,
     recommendation: item.recommendation && typeof item.recommendation.reason === 'string' ? { reason: item.recommendation.reason.slice(0, 300) } : null
   })).filter(item => item.kind !== 'song' || item.url);
 }
 async function request(path, body, controller) {
-  const timeout = setTimeout(() => controller.abort('timeout'), path === '/api/playback/resolve' ? 60000 : 240000);
+  const timeout = setTimeout(() => controller.abort('timeout'), path === '/api/playback/resolve' ? 60000 : path === '/api/playback/cached' ? 10000 : 240000);
   try {
     if (demo) {
       const { respond } = await import('./demo.js?v=20260911-6');
@@ -127,7 +164,8 @@ async function request(path, body, controller) {
       const detail = failure?.detail;
       const error = new Error(typeof detail?.notice === 'string' ? detail.notice : typeof detail === 'string' ? detail : '服务暂时不可用，将自动继续收听。');
       error.status = detail?.status || (response.status === 429 ? 'limited' : 'temporary');
-      error.retry_after = detail?.retry_after;
+      const retry = detail?.retry_after ?? response.headers.get('Retry-After');
+      error.retry_after = Number.isFinite(Number(retry)) ? Number(retry) : Math.max(0, (Date.parse(retry) - Date.now()) / 1000) || undefined;
       throw error;
     }
     const result = await response.json();
@@ -195,12 +233,18 @@ function renderThemes() {
 }
 function selectTheme(theme, manual = false) {
   if (manual) followSystemTime = false;
+  if (theme !== selected && !generation) programmePreloader.cancel();
   selected = theme;
   $('cover').src = `assets/${theme.image}.jpg`;
   $('cover').alt = `${theme.name}主题封面`;
   $('show-theme').textContent = theme.name;
   $('show-slogan').textContent = theme.slogan;
+  if (theme.washDark) document.documentElement.style.setProperty('--station-wash-dark', theme.washDark);
+  if (theme.washLight) document.documentElement.style.setProperty('--station-wash-light', theme.washLight);
   renderThemes(); renderPlayback();
+  if (manual && (queue.length || current()) && theme !== activeTheme && !generation) {
+    notify(`已选定「${theme.name}」，下一期生效`, () => generateShow({ replace: true }), '立即切换');
+  }
 }
 function syncThemeWithSystemTime() {
   if (!followSystemTime) return;
@@ -223,7 +267,7 @@ function renderQueue() {
     const subtitle = document.createElement('small'); subtitle.textContent = item.unavailable ? '音源暂不可用 · 点击重新检索' : inserted ? '互动插播' : item.kind === 'song' ? item.recommendation?.reason || '歌曲' : '小蓝 · 主持人口播'; copy.append(title, subtitle);
     const tail = document.createElement('span'); tail.className = 'queue-tail'; tail.textContent = isCurrent ? playing ? '播放中' : '已暂停' : inserted ? '插播' : String(i + 1).padStart(2, '0');
     button.append(number, type, copy, tail);
-    button.addEventListener('click', () => { if (inserted) { interrupt.index = i; } else { interrupt = null; index = i; } activate(); });
+    button.addEventListener('click', () => { cancelProgrammeWait(); if (inserted) { interrupt.index = i; } else { interrupt = null; index = i; } activate(); });
     li.append(button); return li;
   }));
 }
@@ -233,16 +277,17 @@ function renderPlayback() {
   document.body.classList.toggle('has-song', item?.kind === 'song');
   document.body.classList.toggle('has-current', Boolean(item));
   document.body.classList.toggle('preparing-programme', busy);
-  document.body.dataset.playbackState = busy && !item ? 'preparing' : mode === 'waiting' || pausedWaiting ? 'waiting' : ['recovering', 'announcement', 'cooldown'].includes(mode) ? 'recovering' : item && playing ? 'playing' : item ? 'paused' : queue.length ? 'complete' : 'idle';
+  document.body.dataset.playbackState = busy && !item ? 'preparing' : mode === 'waiting' || pausedWaiting ? 'waiting' : ['recovering', 'announcement'].includes(mode) ? 'recovering' : item && playing ? 'playing' : item ? 'paused' : queue.length ? 'complete' : 'idle';
   $('generate').disabled = busy;
   document.querySelectorAll('.theme-card').forEach(button => { button.disabled = busy; });
   $('cancel-generate').hidden = !busy;
   $('listening').classList.toggle('loading', busy);
-  $('generate-label').textContent = busy ? '正在编排…' : queue.length || item ? '生成新一期' : '开始收听';
-  $('generate').dataset.tip = $('generate-label').textContent;
-  $('generate').setAttribute('aria-label', $('generate-label').textContent);
+  $('generate-label').textContent = busy ? '正在编排…' : queue.length || item ? '换一期' : '开始收听';
+  const generateTip = busy ? '正在编排…' : queue.length || item ? '生成新一期' : '开始收听';
+  $('generate').dataset.tip = generateTip;
+  $('generate').setAttribute('aria-label', generateTip);
   $('generate').querySelector('.icon').style.setProperty('--icon', `url(assets/${busy ? 'LoaderCircle' : queue.length || item ? 'RefreshCw' : 'Play'}.svg)`);
-  $('play').disabled = busy && !item;
+  $('play').disabled = busy && !item && !playing;
   const playLabel = playing ? '暂停' : item || pausedWaiting ? '继续播放' : '开始收听';
   $('play').setAttribute('aria-label', playLabel); $('play').dataset.tip = playLabel;
   setIcon('play-icon', playing ? 'Pause' : 'Play');
@@ -254,11 +299,19 @@ function renderPlayback() {
   $('mini-cover').src = `assets/${(item ? activeTheme : selected).image}.jpg`;
   $('transcript').hidden = !item || item.kind === 'song' || !item.text;
   $('transcript-text').textContent = item && item.kind !== 'song' ? item.text : '';
-  $('show-status').textContent = busy ? '小蓝正在准备节目' : mode === 'cooldown' ? '小蓝陪你聊一会儿' : mode === 'waiting' ? '等待自动续播' : mode === 'announcement' ? '小蓝正在提醒' : item && selected !== activeTheme ? `待切换 · 正在收听${activeTheme.name}` : item ? playing ? interrupt ? '互动插播中' : '正在播放' : '已暂停' : pausedWaiting ? '已暂停自动续播' : queue.length ? '本期已播完' : '准备就绪';
+  $('show-status').textContent = busy ? '小蓝正在准备节目' : mode === 'waiting' ? '等待自动续播' : mode === 'announcement' ? '小蓝正在提醒' : item && selected !== activeTheme ? `待切换 · 正在收听${activeTheme.name}` : item ? playing ? interrupt ? '互动插播中' : '正在播放' : '已暂停' : pausedWaiting ? '已暂停自动续播' : queue.length ? '本期已播完' : '准备就绪';
   $('show-theme').textContent = (item ? activeTheme : selected).detail;
   $('status-dot').classList.toggle('playing', playing);
   $('now-title').textContent = item?.title || selected.name;
   $('now-title').title = $('now-title').textContent;
+  const subtitle = $('track-subtitle');
+  if (subtitle) {
+    subtitle.textContent = item
+      ? item.kind === 'song'
+        ? `${activeTheme.name}${item.artist ? ` · ${item.artist}` : ''}`
+        : `小蓝主持 · ${activeTheme.name}`
+      : `${selected.detail} · ${selected.slogan}`;
+  }
   listening?.render();
   lyrics?.render();
   recommendations?.render();
@@ -269,10 +322,13 @@ function renderProgress() {
   const total = mode === 'text' ? textDuration : mode === 'media' && Number.isFinite(audio.duration) ? audio.duration : 0;
   const elapsed = current() && active ? position() : 0;
   $('elapsed').textContent = formatTime(elapsed); $('duration').textContent = formatTime(current() ? total : 0);
-  $('seek').disabled = !current() || mode !== 'media' || !total;
-  $('seek').value = total ? Math.min(1000, elapsed / total * 1000) : 0;
-  $('seek').setAttribute('aria-valuetext', `${formatTime(elapsed)} / ${formatTime(total)}`);
+  const seek = $('seek');
+  seek.disabled = !current() || mode !== 'media' || !total;
+  seek.value = total ? Math.min(1000, elapsed / total * 1000) : 0;
+  seek.style.setProperty('--range-fill', `${Number(seek.value) / 10}%`);
+  seek.setAttribute('aria-valuetext', `${formatTime(elapsed)} / ${formatTime(total)}`);
   listening?.updatePosition(total, elapsed);
+  maybePrepareNext();
 }
 function cancelRecovery() {
   if (recoveryState && retryAction) clearNotice();
@@ -284,10 +340,8 @@ function cancelContinuation() {
   continuityVersion++;
   clearTimeout(continuationTimer); continuationTimer = null;
   availabilityRequest?.abort(); availabilityRequest = null;
-  cooldownRequest?.abort(); cooldownRequest = null;
+  cachedRequest?.abort(); cachedRequest = null;
   finishAnnouncement?.(false);
-  finishCooldown?.(false);
-  cooldownItems = []; cooldownIndex = 0;
 }
 function failureReason(status) {
   return ['unavailable', 'limited'].includes(status) ? status : 'temporary';
@@ -298,17 +352,20 @@ function rememberFailure(status, retryAfter) {
   continuationFailure = { status, retry_after: retryAfter };
   return status;
 }
-function announce(reason, message) {
+function announce(reason, message, beforeEnd = null) {
+  if (demo) { beforeEnd?.(); return Promise.resolve(true); }
   const token = continuityVersion;
   return new Promise(resolve => {
-    let settled = false, fallbackStarted = false, timeout;
-    const clip = new Audio(`/api/playback/announcement/${reason}.mp3`);
+    let settled = false, fallbackStarted = false, checked = false, timeout;
+    const checkBeforeEnd = () => { if (!checked && beforeEnd) { checked = true; beforeEnd(); } };
+    const clip = new Audio(`/api/playback/announcement/${reason}.mp3?v=20261110-3`);
     announcementAudio = clip;
     clip.volume = volume; clip.muted = muted;
     const finish = completed => {
       if (settled) return;
+      if (completed) checkBeforeEnd();
       settled = true; clearTimeout(timeout);
-      clip.onended = null; clip.onerror = null;
+      clip.onended = null; clip.onerror = null; clip.ontimeupdate = null;
       clip.pause(); clip.removeAttribute('src'); clip.load();
       window.speechSynthesis?.cancel();
       if (announcementAudio === clip) announcementAudio = null;
@@ -328,115 +385,75 @@ function announce(reason, message) {
       speech.onend = () => finish(true); speech.onerror = () => finish(true);
       window.speechSynthesis.speak(speech);
     };
+    clip.ontimeupdate = () => { if (Number.isFinite(clip.duration) && clip.duration - clip.currentTime <= 2) checkBeforeEnd(); };
     clip.onended = () => finish(true); clip.onerror = fallback;
     timeout = setTimeout(fallback, 15000);
     clip.play().catch(fallback);
   });
 }
+async function checkQuota(token) {
+  const controller = new AbortController(); availabilityRequest = controller;
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch('/api/playback/availability', { signal: controller.signal });
+    if (!response.ok) throw new Error('availability');
+    const data = await response.json();
+    if (token !== continuityVersion) return null;
+    if (data.status === 'limited') rememberFailure('limited', data.retry_after);
+    else if (data.status === 'ready') quotaUntil = 0;
+    return data;
+  } catch { return null; }
+  finally { clearTimeout(timeout); if (availabilityRequest === controller) availabilityRequest = null; }
+}
+
+async function playCachedMusic(token) {
+  const next = queue.findIndex((item, i) => i > index && item.kind === 'song' && !item.unavailable);
+  if (next >= 0) { interrupt = null; index = next; activate(); return true; }
+  const prepared = programmePreloader.get(programmeKey());
+  if (prepared?.status === 'ready') { generateShow({ preparationAnnouncement: false }); return true; }
+  if (cachedRequest) return false;
+  const controller = new AbortController(); cachedRequest = controller;
+  try {
+    const data = await request('/api/playback/cached', { exclude: [...new Set([...queue.slice(Math.max(0, index)).filter(item => item.kind === 'song').map(item => item.title), ...cachedPlayed, ...cachedFailures])].slice(-500) }, controller);
+    if (token !== continuityVersion || controller.signal.aborted) return false;
+    const items = normalizeItems(data.items).filter(item => item.kind === 'song' && !cachedFailures.includes(item.title)).slice(0, 3);
+    if (!items.length) return false;
+    items.forEach(item => { item.cached = true; });
+    interrupt = null; queue = items; index = 0;
+    notify('正在播放已缓存的可用歌曲，音源恢复后继续新节目。');
+    activate(); return true;
+  } catch { return false; }
+  finally { if (cachedRequest === controller) cachedRequest = null; }
+}
+
 async function failureAndContinue(status, notice, retryAfter) {
   status = rememberFailure(status, retryAfter);
   resetMedia();
   const token = continuityVersion;
-  const message = notice || (status === 'limited' ? '音源服务暂时限流，将尝试下一首可用推荐。' : status === 'unavailable' ? '未找到可用的匹配音源，将继续下一首推荐。' : '音源服务暂时连接失败，将继续下一首推荐。');
-  notify(message); addMessage('小蓝', message);
-  mode = 'announcement'; playing = true; renderPlayback();
+  const message = notice || (status === 'limited' ? '音源服务暂时限流，先播放已有可用歌曲。' : status === 'unavailable' ? '未找到可用的匹配音源，将继续下一首推荐。' : '音源服务暂时连接失败，将继续下一首推荐。');
+  notify(message);
+  if (status !== 'limited' && limitAnnounced) { scheduleRecommendation(); return; }
+  if (status === 'limited') {
+    if (!limitAnnounced) {
+      limitAnnounced = true; addMessage('小蓝', message);
+      mode = 'announcement'; playing = true; renderPlayback();
+      let check = null;
+      const beforeEnd = () => { check ||= checkQuota(token); };
+      if (!await announce(status, '音源暂时限流，正在尝试缓存歌曲。', beforeEnd) || token !== continuityVersion) return;
+      beforeEnd(); await check;
+      if (token !== continuityVersion) return;
+    }
+    if (quotaUntil <= Date.now()) {
+      if (current()) advance(true, true);
+      else generateShow({ preparationAnnouncement: false });
+      return;
+    }
+    scheduleRecommendation(); return;
+  }
+  addMessage('小蓝', message); mode = 'announcement'; playing = true; renderPlayback();
   if (await announce(status, message) && token === continuityVersion) {
     if (current()) advance(true, true);
     else scheduleRecommendation();
-  }
-}
-
-function shuffleCooldownItems(items, previousId = '') {
-  const shuffled = [...items];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  if (shuffled.length > 1 && shuffled[0].id === previousId) [shuffled[0], shuffled[1]] = [shuffled[1], shuffled[0]];
-  return shuffled;
-}
-
-function orderCooldownItems(items, previousId = '') {
-  const hour = new Date().getHours();
-  const localPeriod = hour >= 5 && hour < 12 ? 'morning' : hour >= 18 || hour < 5 ? 'evening' : '';
-  const ordered = shuffleCooldownItems(items.filter(item => item.period === 'any'), previousId);
-  const seasonal = localPeriod ? shuffleCooldownItems(items.filter(item => item.period === localPeriod), previousId) : [];
-  for (const item of seasonal) ordered.splice(Math.floor(Math.random() * (Math.min(ordered.length, 2) + 1)), 0, item);
-  if (ordered.length > 1 && ordered[0].id === previousId) [ordered[0], ordered[1]] = [ordered[1], ordered[0]];
-  return ordered;
-}
-
-function playCooldownItem(item, token) {
-  return new Promise(resolve => {
-    let settled = false, fallbackStarted = false, timeout;
-    const clip = new Audio(item.url);
-    cooldownAudio = clip;
-    clip.volume = volume; clip.muted = muted;
-    const finish = completed => {
-      if (settled) return;
-      settled = true; clearTimeout(timeout);
-      clip.onended = null; clip.onerror = null;
-      clip.pause(); clip.removeAttribute('src'); clip.load();
-      window.speechSynthesis?.cancel();
-      if (cooldownAudio === clip) cooldownAudio = null;
-      if (finishCooldown === finish) finishCooldown = null;
-      resolve(completed && token === continuityVersion);
-    };
-    finishCooldown = finish;
-    const fallback = () => {
-      if (settled || fallbackStarted) return;
-      fallbackStarted = true;
-      clip.pause(); clip.removeAttribute('src'); clip.load();
-      clearTimeout(timeout);
-      timeout = setTimeout(() => finish(true), 45000);
-      if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { finish(true); return; }
-      const speech = new SpeechSynthesisUtterance(item.text);
-      speech.lang = 'zh-CN'; speech.volume = muted ? 0 : volume;
-      speech.onend = () => finish(true); speech.onerror = () => finish(true);
-      window.speechSynthesis.speak(speech);
-    };
-    clip.onended = () => finish(true); clip.onerror = fallback;
-    timeout = setTimeout(fallback, 90000);
-    clip.play().catch(fallback);
-  });
-}
-
-async function playCooldownContent(token) {
-  const controller = new AbortController(); cooldownRequest = controller;
-  const timeout = setTimeout(() => controller.abort('timeout'), 10000);
-  try {
-    const response = await fetch('/api/playback/cooldown/content.json', { signal: controller.signal });
-    if (!response.ok) throw new Error('cooldown manifest');
-    const data = await response.json();
-    if (token !== continuityVersion) return;
-    const validItems = Array.isArray(data.items) ? data.items.flatMap(item => {
-      if (!item || typeof item.id !== 'string' || typeof item.title !== 'string' || typeof item.url !== 'string' || typeof item.text !== 'string' || !['any', 'morning', 'evening'].includes(item.period)) return [];
-      try {
-        const url = new URL(item.url, location.href);
-        if (url.origin !== location.origin || !url.pathname.startsWith('/api/playback/cooldown/') || !url.pathname.endsWith('.mp3')) return [];
-        return [{ ...item, url: url.href }];
-      } catch { return []; }
-    }) : [];
-    cooldownItems = orderCooldownItems(validItems);
-    if (!cooldownItems.length) throw new Error('empty cooldown manifest');
-    cooldownIndex = 0;
-    while (token === continuityVersion && quotaUntil - Date.now() >= 6000) {
-      if (cooldownIndex >= cooldownItems.length) {
-        cooldownItems = orderCooldownItems(cooldownItems, cooldownItems.at(-1)?.id || '');
-        cooldownIndex = 0;
-      }
-      mode = 'cooldown'; playing = true;
-      const item = cooldownItems[cooldownIndex];
-      cooldownIndex++; notify(`${item.title} · 音乐将在额度恢复后自动继续。`); renderPlayback();
-      if (!await playCooldownItem(item, token)) return;
-    }
-  } catch {
-    if (token !== continuityVersion || controller.signal.aborted && controller.signal.reason !== 'timeout') return;
-    mode = 'waiting'; playing = true; renderPlayback();
-    await announce('waiting', '音源请求额度正在恢复，我们稍微聊一会儿，音乐随后继续。');
-  } finally {
-    clearTimeout(timeout);
-    if (cooldownRequest === controller) cooldownRequest = null;
   }
 }
 
@@ -449,12 +466,10 @@ async function scheduleRecommendation(delay = null) {
   mode = 'waiting'; playing = true;
   notify(remaining > 0 ? `音源请求额度暂未恢复，约 ${Math.ceil(wait / 1000)} 秒后自动继续。` : `正在等待音源恢复，约 ${Math.max(1, Math.ceil(wait / 1000))} 秒后自动推荐下一首。`);
   renderPlayback();
-  if (remaining > 0) playCooldownContent(token);
   continuationTimer = setTimeout(async () => {
     if (token !== continuityVersion) return;
-    finishCooldown?.(false);
     finishAnnouncement?.(false);
-    cooldownRequest?.abort(); cooldownRequest = null;
+    cachedRequest?.abort(); cachedRequest = null;
     const controller = new AbortController(); availabilityRequest = controller;
     const timeout = setTimeout(() => controller.abort(), 10000);
     try {
@@ -466,7 +481,7 @@ async function scheduleRecommendation(delay = null) {
         rememberFailure('limited', data.retry_after);
         notify('音源请求额度暂未恢复，将在允许访问后自动继续。');
         scheduleRecommendation();
-      } else if (data.status === 'ready') generateShow({ preparationAnnouncement: true });
+      } else if (data.status === 'ready') { quotaUntil = 0; generateShow({ preparationAnnouncement: !limitAnnounced }); }
       else {
         rememberFailure('temporary', data.retry_after);
         scheduleRecommendation(Math.max(15000, (Number(data.retry_after) || 0) * 1000));
@@ -478,6 +493,7 @@ async function scheduleRecommendation(delay = null) {
       if (availabilityRequest === controller) availabilityRequest = null;
     }
   }, Math.max(1000, wait));
+  if (remaining > 0 || limitAnnounced) void playCachedMusic(token);
 }
 function resetMedia(preserveRecovery = false) {
   if (!preserveRecovery) { cancelRecovery(); cancelContinuation(); }
@@ -534,9 +550,10 @@ function playMedia() {
 }
 function pausePlayback() {
   if (mode === 'media' || mode === 'text') pausedOffset = position();
-  pausedWaiting = !current() && ['waiting', 'announcement', 'cooldown'].includes(mode);
+  pausedWaiting = !current() && ['waiting', 'announcement'].includes(mode);
   programmeVersion++;
   generation?.abort(); generation = null;
+  programmePreloader.cancel({ keepReady: true });
   chatRequest?.abort(); chatRequest = null;
   endPlaybackSession();
   resetMedia();
@@ -547,15 +564,17 @@ function pausePlayback() {
 function togglePlay() {
   clearNotice();
   if (playing) { pausePlayback(); return; }
-  if (pausedWaiting) { pausedWaiting = false; scheduleRecommendation(); return; }
+  if (pausedWaiting) { pausedWaiting = false; generateShow(); return; }
   if (quotaUntil > Date.now() && !current()) { scheduleRecommendation(0); return; }
   if (!current()) { if (queue.length) { index = 0; activate(); } else generateShow(); return; }
   if (mode === 'text') { playing = !playing; lastTick = performance.now(); renderPlayback(); }
   else if (mode === 'media') { if (playing) pausePlayback(); else playMedia(); }
   else activate(pausedOffset);
 }
-function advance(allowAuto = true, recovering = false) {
+function advance(allowAuto = true, recovering = false, manual = false) {
+  if (!recovering && performance.now() - lastAdvance < 180) return;
   if (!current()) { if (recovering) scheduleRecommendation(); return; }
+  lastAdvance = performance.now();
   if (interrupt) {
     interrupt.index++;
     if (interrupt.index < interrupt.items.length) { activate(); return; }
@@ -566,18 +585,27 @@ function advance(allowAuto = true, recovering = false) {
     if (recovering && !current()) scheduleRecommendation();
     return;
   }
+  if (current()?.cached && $('auto').checked && programmePreloader.get(programmeKey())?.status === 'ready') {
+    index = queue.length; generateShow({ preparationAnnouncement: false }); return;
+  }
   index++;
   if (index < queue.length) { activate(); return; }
-  const continues = recovering || ($('auto').checked && allowAuto);
+  const continues = recovering || manual || ($('auto').checked && allowAuto);
   if (!continues) endPlaybackSession();
   resetMedia(); renderPlayback();
-  if (recovering) scheduleRecommendation();
+  if (generation) { showProgrammePreparation(generation); return; }
+  if (recovering && !['ready', 'loading'].includes(programmePreloader.get(programmeKey())?.status)) scheduleRecommendation();
   else if (continues) {
-    if (quotaUntil > Date.now()) scheduleRecommendation(0);
-    else generateShow({ preparationAnnouncement: true });
+    generateShow({ preparationAnnouncement: true, automatic: !manual });
   }
 }
+function cancelProgrammeWait() {
+  if (!generation) return;
+  generation.abort(); generation = null;
+  programmePreloader.cancel({ keepReady: true });
+}
 function previous() {
+  cancelProgrammeWait();
   if (interrupt && !queue.length) { interrupt.index = Math.max(0, interrupt.index - 1); activate(); return; }
   interrupt = null;
   if (!queue.length) return;
@@ -586,6 +614,7 @@ function previous() {
 function stop() {
   programmeVersion++;
   generation?.abort(); generation = null; chatRequest?.abort(); chatRequest = null;
+  programmePreloader.cancel(); limitAnnounced = false; cachedFailures = []; cachedPlayed = [];
   interrupt = null; queue = []; index = -1; pausedWaiting = false; pausedOffset = 0;
   endPlaybackSession(); resetMedia(); renderPlayback();
   lyrics?.suspend(); updateChatComposer();
@@ -597,6 +626,7 @@ function insert(items, after) {
     if (playbackSession && mode === 'none' && !current() && !generation) { endPlaybackSession(); releaseAudio(); renderPlayback(); }
     return;
   }
+  if (items.some(item => item.kind === 'song')) programmePreloader.cancel();
   if (interrupt) { interrupt.items.push(...items); interrupt.after.push(after); renderPlayback(); return; }
   interrupt = { items, index: 0, originalIndex: index, position: position(), wasPlaying: playing, after: [after] };
   activate();
@@ -605,6 +635,10 @@ function handleMediaError() {
   if (mode !== 'media' || !current() || failedGeneration === mediaGeneration) return;
   failedGeneration = mediaGeneration;
   const item = current();
+  if (item.kind === 'song' && (item.cached || quotaUntil > Date.now())) {
+    item.unavailable = true; cachedFailures = [...new Set([...cachedFailures, item.title])].slice(-500);
+    resetMedia(); scheduleRecommendation(); return;
+  }
   if (item.kind === 'talk' && item.text) {
     resetMedia(); startText(item, 0, true);
     notify('口播音频暂时不可用，正在显示文稿。');
@@ -670,50 +704,78 @@ async function recoverSong() {
     await failureAndContinue(error.status || 'temporary', error.message, error.retry_after);
   } finally { if (recoveryRequest === controller) recoveryRequest = null; renderPlayback(); }
 }
-async function generateShow({ replace = false, seed = '', preparationAnnouncement = true } = {}) {
+function showProgrammePreparation(controller) {
+  if (limitAnnounced) return;
+  if (controller.signal.aborted || controller.preparation || current() && playing && ['media', 'text'].includes(mode)) return;
+  const reason = queue.length ? 'preparing' : 'starting';
+  const message = reason === 'preparing'
+    ? '小蓝正在准备下一期，请稍等片刻，音乐马上回来。'
+    : '小蓝正在准备这一期节目，请稍等片刻，音乐马上开始。';
+  mode = 'announcement'; playing = true;
+  notify(message); addMessage('小蓝', message); renderPlayback();
+  controller.preparation = announce(reason, message).then(completed => {
+    if (completed && generation === controller && programmePreloader.get(controller.programmeKey)?.status === 'loading') { mode = 'waiting'; playing = true; renderPlayback(); }
+    return completed;
+  });
+}
+async function generateShow({ replace = false, seed = '', preparationAnnouncement = true, automatic = false } = {}) {
   if (generation && !replace) return;
-  if (quotaUntil > Date.now()) {
+  if (replace) { cancelProgrammeWait(); programmePreloader.cancel(); }
+  const theme = selected, key = programmeKey(seed);
+  let job = programmePreloader.get(key);
+  // Background work yields a protected budget to foreground playback. Its
+  // failure must not impose a global cooldown on a real user request.
+  if (job?.status === 'failed' && job.prefetch) { programmePreloader.cancel(); job = null; }
+  if (quotaUntil > Date.now() && !['ready', 'loading'].includes(job?.status)) {
     if (current()) await failureAndContinue('limited', '音源请求额度暂未恢复，将尝试下一首可用推荐。', Math.ceil((quotaUntil - Date.now()) / 1000));
     else scheduleRecommendation(0);
     return;
   }
-  generation?.abort();
   chatRequest?.abort();
   cancelRecovery(); cancelContinuation();
   programmeVersion++;
   clearNotice();
-  const controller = new AbortController(), theme = selected;
-  generation = controller;
-  let preparation = null;
-  if (preparationAnnouncement) {
-    const reason = queue.length || current() ? 'preparing' : 'starting';
-    const message = reason === 'preparing'
-      ? '这一期节目结束了，小蓝正在准备下一期，请稍等片刻，音乐马上回来。'
-      : '小蓝正在准备这一期节目，请稍等片刻，音乐马上开始。';
-    mode = 'announcement'; playing = true;
-    notify(message); addMessage('小蓝', message); renderPlayback();
-    preparation = announce(reason, message);
-  } else {
-    renderPlayback();
+  if (!job || job.status === 'failed' && job.retryAt <= Date.now()) {
+    job = programmePreloader.start(key, { exclude: episodeExclude(), theme: theme.name, recommendation: recommendations?.request(seed), prefetch: false });
   }
+  const controller = job.controller;
+  controller.programmeKey = key; controller.automatic = automatic;
+  generation = controller;
+  if (preparationAnnouncement && job.status !== 'ready' && job.status !== 'failed') showProgrammePreparation(controller);
+  renderPlayback();
   try {
-    const data = await request('/api/show', { exclude: episodeExclude(), theme: theme.name, recommendation: recommendations?.request(seed) }, controller);
-    if (controller.signal.aborted) return;
-    const items = normalizeItems(data.items);
-    if (!items.length) throw new Error('这一期还没有可播放的内容，请重试。');
-    if (preparation && !await preparation) return;
+    if (job.status === 'failed') throw Object.assign(new Error(job.error.message), { status: job.error.status, retry_after: Math.ceil((job.retryAt - Date.now()) / 1000) });
+    const data = job.status === 'ready' ? job.data : await job.promise;
+    if (controller.signal.aborted || generation !== controller) return;
+    if (controller.preparation && !await controller.preparation) return;
+    if (controller.signal.aborted || generation !== controller) return;
+    if (key !== programmeKey(seed)) {
+      generation = null; programmePreloader.cancel();
+      return generateShow({ seed, automatic });
+    }
+    if (!programmePreloader.take(key)) return;
+    generation = null;
+    if (data.meta?.recommendation?.limited) rememberFailure('limited', data.meta.recommendation.retry_after);
+    else { quotaUntil = 0; limitAnnounced = false; cachedFailures = []; cachedPlayed = []; }
+    clearNotice();
     programmeVersion++;
     chatRequest?.abort();
-    interrupt = null; queue = items; index = 0;
+    interrupt = null; queue = data.items; index = 0;
     recommendations?.setSummary(data.meta?.recommendation);
     activeTheme = themes.find(item => item.name === data.meta?.theme) || theme;
     selectTheme(activeTheme); activate();
     if (typeof data.notice === 'string' && data.notice) notify(data.notice);
   } catch (error) {
-    if (controller.signal.aborted && controller.signal.reason !== 'timeout') return;
+    if (generation !== controller || controller.signal.aborted && controller.signal.reason !== 'timeout') return;
+    if (job.prefetch) {
+      generation = null; programmePreloader.cancel();
+      return generateShow({ seed, automatic, preparationAnnouncement });
+    }
     // Release the generation guard before the automatic continuation is armed.
     if (generation === controller) generation = null;
-    await failureAndContinue(error.status || 'temporary', error.message || '节目暂未生成，将自动继续推荐。', error.retry_after);
+    if (current() && playing && ['media', 'text'].includes(mode)) {
+      notify('下一期暂未准备好，当前节目会继续播放。');
+    } else await failureAndContinue(error.status || 'temporary', error.message || '节目暂未生成，将自动继续推荐。', error.retry_after);
   } finally { if (generation === controller) generation = null; renderPlayback(); }
 }
 function addMessage(speaker, text, user = false) {
@@ -728,7 +790,9 @@ function addMessage(speaker, text, user = false) {
 }
 function updateChatComposer() {
   const input = $('message'), busy = Boolean(chatRequest);
-  $('message-count').textContent = `${input.value.length} / 1000`;
+  const count = $('message-count');
+  count.textContent = `${input.value.length} / 1000`;
+  count.classList.toggle('near-limit', input.value.length >= 700);
   $('send').disabled = busy || !input.value.trim();
   $('chat-form').setAttribute('aria-busy', String(busy));
   const label = busy ? '正在发送' : '发送给小蓝';
@@ -745,7 +809,7 @@ function applyActions(actions) {
   for (const action of actions) {
     if (action.type === 'pause') pausePlayback();
     if (action.type === 'resume' && !playing) togglePlay();
-    if (action.type === 'next') advance();
+    if (action.type === 'next') advance(true, false, true);
     if (action.type === 'prev') previous();
     if (action.type === 'stop') stop();
   }
@@ -772,7 +836,7 @@ async function sendChat(event, requestedMessage) {
       if (!['unavailable', 'limited', 'temporary'].includes(data.availability) && !items.some(item => item.kind !== 'song' && item.text === notice)) addMessage('小蓝', notice);
       notify(notice);
     }
-    for (const action of actions) if (action.type === 'set_auto') $('auto').checked = action.on === true;
+    for (const action of actions) if (action.type === 'set_auto') { $('auto').checked = action.on === true; $('auto').dispatchEvent(new Event('change')); }
     if (['unavailable', 'limited', 'temporary'].includes(data.availability)) {
       await failureAndContinue(data.availability, notice, data.retry_after);
     } else insert(items, () => { if (version === programmeVersion) applyActions(actions); });
@@ -790,7 +854,7 @@ $('generate').addEventListener('click', () => { primePlayback(); generateShow();
 $('cancel-generate').addEventListener('click', pausePlayback);
 $('play').addEventListener('click', () => { if (!playing && !audio.getAttribute('src')) primePlayback(); togglePlay(); });
 $('previous').addEventListener('click', previous);
-$('next').addEventListener('click', advance);
+$('next').addEventListener('click', () => advance(true, false, true));
 $('stop').addEventListener('click', stop);
 function showLyrics() {
   window.dispatchEvent(new Event('tingjian:show-lyrics'));
@@ -802,7 +866,16 @@ $('lyrics-toggle').addEventListener('click', showLyrics);
 $('player-lyric').addEventListener('click', showLyrics);
 $('retry').addEventListener('click', () => { const action = retryAction; clearNotice(); primePlayback(); action?.(); });
 $('dismiss-notice').addEventListener('click', clearNotice);
-$('auto').addEventListener('change', () => { if ($('auto').checked) primePlayback(); if ($('auto').checked && !current() && !generation) generateShow(); });
+$('auto').addEventListener('change', () => {
+  if (!$('auto').checked) {
+    if (generation?.automatic) pausePlayback();
+    else if (!generation) programmePreloader.cancel({ keepReady: true });
+    return;
+  }
+  primePlayback();
+  if (!current() && !generation) generateShow({ automatic: true });
+  else maybePrepareNext();
+});
 $('chat-form').addEventListener('submit', event => { primePlayback(); sendChat(event); });
 $('message').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendChat(); } });
 $('message').addEventListener('input', updateChatComposer);
@@ -813,8 +886,9 @@ function updateVolume() {
   // Narration is mastered to -14 LUFS; trim the louder online music sources.
   audio.volume = volume * (current()?.kind === 'song' ? .85 : 1); audio.muted = muted;
   if (announcementAudio) { announcementAudio.volume = volume; announcementAudio.muted = muted; }
-  if (cooldownAudio) { cooldownAudio.volume = volume; cooldownAudio.muted = muted; }
-  $('volume').value = muted ? 0 : volume * 100;
+  const slider = $('volume');
+  slider.value = muted ? 0 : volume * 100;
+  slider.style.setProperty('--range-fill', `${slider.value}%`);
   $('volume-value').textContent = `${Math.round(muted ? 0 : volume * 100)}%`;
   const label = muted ? '取消静音' : '静音'; $('mute').setAttribute('aria-label', label); $('mute').dataset.tip = label;
   setIcon('volume-icon', muted ? 'VolumeX' : 'Volume2');
@@ -826,7 +900,7 @@ function adjustVolume(delta) {
   updateVolume();
 }
 $('seek').addEventListener('input', event => { if (mode === 'media' && Number.isFinite(audio.duration)) { audio.currentTime = audio.duration * Number(event.target.value) / 1000; renderProgress(); } });
-audio.addEventListener('loadedmetadata', () => { if (mode !== 'media') return; if (nextSeek && Number.isFinite(audio.duration)) audio.currentTime = Math.min(nextSeek, Math.max(0, audio.duration - .1)); nextSeek = 0; renderProgress(); });
+audio.addEventListener('loadedmetadata', () => { if (mode !== 'media') return; if (nextSeek && Number.isFinite(audio.duration)) audio.currentTime = Math.min(nextSeek, Math.max(0, audio.duration - .1)); if (current() && Number.isFinite(audio.duration)) current().duration = audio.duration; nextSeek = 0; renderProgress(); });
 audio.addEventListener('timeupdate', renderProgress);
 audio.addEventListener('ended', () => { if (mode === 'media') advance(); });
 audio.addEventListener('error', handleMediaError);
@@ -837,7 +911,10 @@ audio.addEventListener('playing', () => {
   const notice = $('notice-text').textContent;
   if (notice === '浏览器拦截了自动播放，回到本页会自动重试。' || mediaRetryUsed && ['音源连接中断，正在重新获取可用地址…', '已找到其他渠道音源，正在连接…'].includes(notice)) clearNotice();
   const item = current();
-  if (item?.kind === 'song') { consecutiveUnavailable = 0; item.unavailable = false; }
+  if (item?.kind === 'song') {
+    consecutiveUnavailable = 0; item.unavailable = false;
+    if (item.cached) cachedPlayed = [...new Set([...cachedPlayed, item.title])].slice(-500);
+  }
   if (item?.kind === 'song' && item !== lastRecentItem) {
     recent = [...recent.filter(title => title !== item.title), item.title].slice(-RECENT_LIMIT);
     lastRecentItem = item;
@@ -849,7 +926,7 @@ document.querySelectorAll('.nav-link').forEach(link => link.addEventListener('cl
 listening = createListeningExperience({
   demo, icon,
   state: () => ({ item: current(), theme: current() ? activeTheme : selected, playing, mode, busy: Boolean(chatRequest), next: interrupt ? interrupt.items[interrupt.index + 1] || queue[interrupt.originalIndex] : queue[index + 1] }),
-  play: () => { if (!playing) togglePlay(); }, pause: pausePlayback, next: advance, previous, stop,
+  play: () => { if (!playing) togglePlay(); }, pause: pausePlayback, next: () => advance(true, false, true), previous, stop,
   seek: seconds => { if (mode === 'media' && Number.isFinite(audio.duration)) { audio.currentTime = Math.max(0, Math.min(audio.duration, seconds)); renderProgress(); } },
   replay: title => { if (chatRequest) { notify('小蓝正在回应，请稍后再点播。'); return; } sendChat(undefined, `请播放《${title}》`); },
   notify, adjustVolume

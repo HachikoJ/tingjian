@@ -3,6 +3,11 @@ export function createQuietLayout({ icon }) {
   const header = document.querySelector('.page-header');
   const nav = header.querySelector('nav');
   const viewActions = document.querySelector('.view-actions');
+  const actionsSep = document.createElement('span');
+  actionsSep.className = 'actions-sep';
+  actionsSep.setAttribute('aria-hidden', 'true');
+  const websiteLink = get('website-link');
+  if (websiteLink) viewActions.insertBefore(actionsSep, websiteLink);
   for (const [id, label, symbol] of [
     ['credits-link', '开源致谢', 'BookOpen'],
     ['author-link', 'GitHub 项目', 'Github']
@@ -17,15 +22,38 @@ export function createQuietLayout({ icon }) {
 
   const recordColumn = document.createElement('div'); recordColumn.className = 'record-column';
   const trackHeading = document.createElement('div'); trackHeading.className = 'track-heading';
+  const trackTitleGroup = document.createElement('div'); trackTitleGroup.className = 'track-title-group';
+  const trackSubtitle = document.createElement('p'); trackSubtitle.className = 'track-subtitle'; trackSubtitle.id = 'track-subtitle';
   recordColumn.append(document.querySelector('.cover-wrap'), document.querySelector('.show-summary'));
-  trackHeading.append(recordColumn.querySelector('#now-title'));
+  trackTitleGroup.append(recordColumn.querySelector('#now-title'), trackSubtitle);
+  trackHeading.append(trackTitleGroup);
   get('listening').prepend(trackHeading, recordColumn);
-  document.querySelector('.show-actions').append(document.querySelector('.now-heading .song-actions'));
+  const showActions = document.querySelector('.show-actions');
+  const songActions = document.querySelector('.now-heading .song-actions');
+  const songActionsSep = document.createElement('span');
+  songActionsSep.className = 'song-actions-sep';
+  songActionsSep.setAttribute('aria-hidden', 'true');
+  showActions.append(songActionsSep, songActions);
+
+  // Move destructive Stop button out of central transport to the utility cluster so Play/Prev/Next sit cleanly centered.
+  const stopButton = get('stop');
+  const volumeCluster = document.querySelector('.player-bar .volume');
+  if (stopButton && volumeCluster) {
+    const stopSep = document.createElement('span');
+    stopSep.className = 'player-sep';
+    stopSep.setAttribute('aria-hidden', 'true');
+    volumeCluster.prepend(stopButton, stopSep);
+  }
   const controls = document.createElement('div'); controls.className = 'listening-tools';
   const follow = get('lyrics-follow').closest('label');
   const motion = get('motion-enabled').closest('label');
   follow.lastChild.textContent = '跟随'; motion.lastChild.textContent = '动效';
   follow.title = '歌词跟随播放'; motion.title = '播放动效';
+  for (const label of [follow, motion]) {
+    const track = document.createElement('span'); track.className = 'switch';
+    track.setAttribute('aria-hidden', 'true');
+    label.classList.add('toggle-label'); label.querySelector('input').after(track);
+  }
   controls.append(follow, motion);
   const settings = get('recommendation-settings');
   const summary = settings.querySelector('summary');
@@ -41,11 +69,19 @@ export function createQuietLayout({ icon }) {
   new ResizeObserver(() => {
     viewport.style.setProperty('--lyrics-height', `${viewport.clientHeight}px`);
   }).observe(viewport);
-  const sizeRecord = new ResizeObserver(() => {
-    recordColumn.style.setProperty('--record-room', `${Math.max(0, recordColumn.clientHeight - document.querySelector('.show-summary').offsetHeight)}px`);
-  });
+  const updateRecordRoom = () => {
+    if (getComputedStyle(recordColumn).flexDirection === 'row') {
+      recordColumn.style.removeProperty('--record-room');
+      return;
+    }
+    const summaryHeight = document.querySelector('.show-summary').offsetHeight;
+    const room = Math.max(120, recordColumn.clientHeight - summaryHeight - 10);
+    recordColumn.style.setProperty('--record-room', `${room}px`);
+  };
+  const sizeRecord = new ResizeObserver(updateRecordRoom);
   sizeRecord.observe(recordColumn);
   sizeRecord.observe(document.querySelector('.show-summary'));
+  window.addEventListener('resize', updateRecordRoom);
   const sizeSettings = () => {
     if (!settings.open) return;
     const bottom = Math.min(innerHeight, document.querySelector('.player-bar').getBoundingClientRect().top);
@@ -119,12 +155,13 @@ export function createQuietLayout({ icon }) {
     drawer.dataset.panel = id;
     for (const { node } of sections.values()) node.hidden = node !== selected.node;
     title.textContent = selected.title;
-    if (!drawer.open) drawer.show();
+    const switchingPanel = drawer.open;
+    if (!switchingPanel) drawer.show();
     fitChatViewport();
     shade.hidden = false; document.body.classList.add('drawer-open');
     get('listening').inert = true;
     updateNavigation(id);
-    if (!reduced.matches) content.animate([{ opacity: .2, transform: 'translateX(14px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
+    if (switchingPanel && !reduced.matches) content.animate([{ opacity: .4 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
     if (id === 'conversation') get('message').focus({ preventScroll: true });
     else if (focusOnOpen) close.focus({ preventScroll: true });
     else drawer.focus({ preventScroll: true });
@@ -166,7 +203,9 @@ export function createQuietLayout({ icon }) {
 
   const updateBackdrop = () => {
     const image = get('cover');
-    get('lyrics-panel').style.setProperty('--lyric-image', `url("${image.src}")`);
+    const source = `url("${image.src}")`;
+    get('lyrics-panel').style.setProperty('--lyric-image', source);
+    document.body.style.setProperty('--station-image', source);
   };
   new MutationObserver(updateBackdrop).observe(get('cover'), { attributes: true, attributeFilter: ['src'] });
   window.addEventListener('tingjian:layout', updateBackdrop);

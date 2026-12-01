@@ -1,0 +1,1131 @@
+/* ==========================================================================
+   Tingjian Liquid Glass Design System
+   Authoritative visual layer: tokens, ambient mesh backdrop, two-tier glass,
+   lyrics focal hierarchy, clean transport & mobile space liberation.
+   ========================================================================== */
+
+:root {
+  --glass-tint: rgba(250, 251, 255, .68);
+  --glass-sheet: rgba(252, 253, 255, .86);
+  --glass-solid: #f8f9fd;
+  --glass-edge: rgba(45, 62, 102, .16);
+  --glass-edge-strong: rgba(45, 62, 102, .24);
+  --glass-light: rgba(255, 255, 255, .94);
+  --glass-shadow:
+    0 14px 34px rgba(24, 38, 72, .12),
+    0 2px 6px rgba(24, 38, 72, .05),
+    inset 0 1px 0 var(--glass-light),
+    inset 0 -1px 0 rgba(24, 38, 61, .06);
+  --glass-sheet-shadow:
+    0 24px 60px rgba(20, 32, 62, .18),
+    0 4px 12px rgba(20, 32, 62, .06),
+    inset 0 1px 0 var(--glass-light);
+  --glass-pressed: rgba(42, 78, 148, .09);
+  --glass-pill-bg: rgba(42, 78, 148, .07);
+  --selection: rgba(35, 97, 204, .12);
+  --wash: var(--station-wash-light, #dce6f6);
+  --range-empty: rgba(108, 122, 152, .34);
+  --range-thumb: #ffffff;
+  --dock-gap: 12px;
+  --ease-settle: cubic-bezier(.2, .8, .25, 1);
+  --ease-select: cubic-bezier(.2, .86, .34, 1.1);
+}
+
+html[data-appearance=dark] {
+  --glass-tint: rgba(26, 31, 46, .68);
+  --glass-sheet: rgba(23, 27, 40, .86);
+  --glass-solid: #212533;
+  --glass-edge: rgba(186, 206, 248, .17);
+  --glass-edge-strong: rgba(186, 206, 248, .26);
+  --glass-light: rgba(255, 255, 255, .18);
+  --glass-shadow:
+    0 18px 42px rgba(4, 7, 16, .52),
+    0 2px 8px rgba(4, 7, 16, .28),
+    inset 0 1px 0 var(--glass-light),
+    inset 0 -1px 0 rgba(5, 8, 18, .42);
+  --glass-sheet-shadow:
+    0 28px 68px rgba(3, 5, 14, .66),
+    0 4px 14px rgba(3, 5, 14, .34),
+    inset 0 1px 0 var(--glass-light);
+  --glass-pressed: rgba(203, 220, 255, .12);
+  --glass-pill-bg: rgba(203, 220, 255, .08);
+  --selection: rgba(130, 171, 255, .16);
+  --wash: var(--station-wash-dark, #212b45);
+  --canvas: #12151d;
+  --white: #1c202d;
+  --surface-muted: #262b3b;
+  --hover: #32394e;
+  --line: rgba(255, 255, 255, .12);
+  --ink: #f5f7fc;
+  --secondary: #aeb7cb;
+  --action-text: #9ec5ff;
+  --range-empty: rgba(166, 182, 213, .28);
+}
+
+/* ---------- Shell & Ambient Mesh Backdrop ---------- */
+.quiet-ui {
+  --dock-height: 102px;
+  --player: calc(var(--dock-height) + 2 * var(--dock-gap));
+  --header: calc(70px + env(safe-area-inset-top));
+  isolation: isolate;
+}
+
+.quiet-ui::before {
+  content: "";
+  position: fixed;
+  inset: -48px;
+  z-index: -2;
+  pointer-events: none;
+  background: var(--station-image, none) center / cover no-repeat;
+  filter: blur(56px) saturate(1.55);
+  transform: scale(1.12);
+  opacity: .34;
+  transition: opacity 420ms var(--ease-settle);
+}
+
+html[data-appearance=dark] .quiet-ui::before {
+  opacity: .52;
+  filter: blur(60px) saturate(1.45) brightness(.78);
+}
+
+.quiet-ui::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 68% 62% at 28% 42%, color-mix(in srgb, var(--wash) 34%, transparent), color-mix(in srgb, var(--canvas) 82%, transparent) 78%),
+    linear-gradient(155deg, color-mix(in srgb, var(--wash) 58%, transparent), color-mix(in srgb, var(--canvas) 92%, transparent)),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.028'/%3E%3C/svg%3E");
+}
+
+.quiet-ui main,
+.quiet-ui.focus-mode main {
+  padding-left: max(36px, env(safe-area-inset-left));
+  padding-right: max(36px, env(safe-area-inset-right));
+}
+
+/* ---------- Header & Navigation ---------- */
+.quiet-ui .page-header,
+.quiet-ui.focus-mode .page-header {
+  padding-top: env(safe-area-inset-top);
+  border: 0;
+  gap: 12px;
+}
+
+.quiet-ui .brand { min-height: 44px; border-radius: 14px; gap: 10px; }
+.quiet-ui .brand img { border-radius: 10px; }
+.quiet-ui .brand strong { font-weight: 720; letter-spacing: -.01em; }
+
+.quiet-ui .page-header .demo-badge {
+  position: static;
+  align-self: center;
+  border-radius: 99px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.quiet-ui .page-header .visit-stats {
+  border-radius: 99px;
+  border-color: var(--glass-edge);
+  background: var(--glass-pill-bg);
+}
+
+.quiet-ui .page-header:has(.demo-badge:not([hidden])) .visit-stats[hidden] { display: none !important; }
+
+.quiet-ui .view-actions {
+  gap: 2px;
+  align-items: center;
+}
+
+.quiet-ui .view-actions .icon-button {
+  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.quiet-ui .view-actions .actions-sep {
+  width: 1px;
+  height: 16px;
+  margin-inline: 4px;
+  background: var(--glass-edge-strong);
+  flex: none;
+}
+
+.quiet-ui .view-actions .header-resource {
+  opacity: .68;
+  transition: opacity 160ms var(--ease-settle), background-color 160ms, transform 170ms var(--ease-settle);
+}
+
+.quiet-ui .view-actions .header-resource:hover,
+.quiet-ui .view-actions .header-resource:focus-visible {
+  opacity: 1;
+}
+
+/* ---------- Two-Tier Liquid Glass Surfaces ---------- */
+.quiet-ui .page-header nav,
+.quiet-ui .player-bar {
+  background: var(--glass-solid);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow);
+}
+
+.quiet-ui .utility-drawer,
+.quiet-ui .recommendation-options,
+.quiet-ui .notice {
+  background: var(--glass-solid);
+  border: 1px solid var(--glass-edge-strong);
+  box-shadow: var(--glass-sheet-shadow);
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .quiet-ui .page-header nav,
+  .quiet-ui .player-bar {
+    background: var(--glass-tint);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    backdrop-filter: blur(28px) saturate(180%);
+  }
+
+  .quiet-ui .utility-drawer,
+  .quiet-ui .recommendation-options,
+  .quiet-ui .notice {
+    background: var(--glass-sheet);
+    -webkit-backdrop-filter: blur(34px) saturate(170%);
+    backdrop-filter: blur(34px) saturate(170%);
+  }
+}
+
+/* ---------- Sliding Segmented Controls ---------- */
+.quiet-ui .page-header nav,
+.quiet-ui .utility-drawer .library-tabs {
+  --tab-index: 0;
+  --tab-count: 4;
+  --tab-inset: 4px;
+  display: grid;
+  grid-template-columns: repeat(var(--tab-count), minmax(0, 1fr));
+  position: relative;
+  isolation: isolate;
+  padding: var(--tab-inset);
+  gap: 0;
+  border-radius: 999px;
+}
+
+.quiet-ui .page-header nav { min-width: 320px; }
+.quiet-ui .page-header nav:has(.active:nth-child(2)),
+.quiet-ui .library-tabs:has([aria-selected=true]:nth-child(2)) { --tab-index: 1; }
+.quiet-ui .page-header nav:has(.active:nth-child(3)),
+.quiet-ui .library-tabs:has([aria-selected=true]:nth-child(3)) { --tab-index: 2; }
+.quiet-ui .page-header nav:has(.active:nth-child(4)) { --tab-index: 3; }
+
+.quiet-ui .page-header nav::before,
+.quiet-ui .library-tabs::before {
+  content: "";
+  position: absolute;
+  inset: var(--tab-inset) auto var(--tab-inset) var(--tab-inset);
+  width: calc((100% - 2 * var(--tab-inset)) / var(--tab-count));
+  transform: translateX(calc(var(--tab-index) * 100%));
+  z-index: -1;
+  border-radius: 999px;
+  background: linear-gradient(160deg, var(--glass-light), transparent 72%), var(--selection);
+  box-shadow: inset 0 0 0 1px var(--glass-edge), 0 2px 8px rgba(10, 18, 36, .14);
+  transition: transform 300ms var(--ease-select);
+  pointer-events: none;
+}
+
+.quiet-ui .page-header nav .nav-link {
+  min-width: 0;
+  min-height: 40px;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+  border-radius: 999px;
+}
+
+.quiet-ui .page-header nav .nav-link .icon { display: inline-block; width: 16px; height: 16px; }
+.quiet-ui .page-header nav .nav-link.active,
+.quiet-ui .utility-drawer .library-tabs [aria-selected=true] {
+  background: transparent;
+  color: var(--action-text);
+  font-weight: 680;
+}
+.quiet-ui .nav-link.active::after { content: none; }
+
+/* ---------- Tactile Controls & Luminous Blue Primary CTA ---------- */
+.quiet-ui .icon-button,
+.quiet-ui .primary-button,
+.quiet-ui .play-button,
+.quiet-ui .nav-link,
+.quiet-ui .library-tabs button,
+.quiet-ui .theme-card,
+.quiet-ui .recommendation-settings > summary {
+  border-radius: 999px;
+  transition: transform 170ms var(--ease-settle), background-color 170ms, color 170ms, box-shadow 170ms, opacity 170ms;
+}
+
+.quiet-ui :is(.icon-button, .primary-button, .play-button, .nav-link, .library-tabs button, .theme-card, .recommendation-settings > summary):active:not(:disabled) {
+  transform: scale(.94);
+  transition-duration: 85ms;
+}
+
+.quiet-ui :is(button, a, summary, input):focus-visible { outline-offset: 2px; }
+
+/* Higher specificity than listening.css dark overrides so BOTH light & dark stay luminous Tingjian Blue. */
+html[data-appearance] .quiet-ui .primary-button,
+html[data-appearance] .quiet-ui .play-button {
+  background: linear-gradient(160deg, rgba(255, 255, 255, .28), transparent 58%), #2463d1;
+  color: #ffffff;
+  font-weight: 650;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .36),
+    inset 0 -1px 0 rgba(16, 46, 118, .44),
+    0 8px 20px rgba(24, 76, 178, .36);
+}
+
+html[data-appearance] .quiet-ui :is(.primary-button, .play-button):hover:not(:disabled) {
+  background: linear-gradient(160deg, rgba(255, 255, 255, .34), transparent 58%), #2d6fe0;
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .42),
+    inset 0 -1px 0 rgba(16, 46, 118, .48),
+    0 10px 24px rgba(32, 92, 206, .45);
+}
+
+html[data-appearance] .quiet-ui .primary-button:disabled,
+html[data-appearance] .quiet-ui .play-button:disabled {
+  background: var(--surface-muted);
+  color: var(--secondary);
+  box-shadow: none;
+  opacity: .6;
+}
+
+/* Programme-level "换一期" pill in playing state — clearly distinct from song actions and never confused with Repeat. */
+html[data-appearance] .quiet-ui.has-programme:not(.preparing-programme) #generate {
+  width: auto;
+  min-width: 0;
+  min-height: 40px;
+  height: 40px;
+  padding: 0 14px;
+  gap: 6px;
+  background: var(--glass-pill-bg);
+  color: var(--secondary);
+  border: 1px solid var(--glass-edge);
+  font-size: 12px;
+  font-weight: 560;
+  box-shadow: none;
+}
+
+html[data-appearance] .quiet-ui.has-programme:not(.preparing-programme) #generate:hover:not(:disabled) {
+  background: var(--glass-pressed);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+.quiet-ui.has-programme:not(.preparing-programme) #generate .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.quiet-ui.has-programme:not(.preparing-programme) #generate-label {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  white-space: nowrap;
+}
+
+.quiet-ui .song-actions-sep {
+  width: 1px;
+  height: 18px;
+  margin-inline: 4px;
+  background: var(--glass-edge-strong);
+  flex: none;
+}
+
+.quiet-ui:not(.has-song) .song-actions-sep { display: none; }
+
+/* ---------- Track Heading, Subtitle & Tools ---------- */
+.quiet-ui .track-heading {
+  gap: 16px;
+  align-items: center;
+}
+
+.quiet-ui .track-title-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quiet-ui .track-heading h2 {
+  font-size: 26px;
+  font-weight: 720;
+  line-height: 1.3;
+  letter-spacing: -.015em;
+  max-height: 2.6em;
+  margin: 0;
+}
+
+.quiet-ui .track-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--secondary);
+  opacity: .88;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quiet-ui:not(.has-current):not(.focus-mode) .track-heading {
+  justify-content: space-between;
+  width: 100%;
+}
+
+.quiet-ui .track-heading .listening-tools { gap: 10px; }
+.quiet-ui .track-heading .listening-tools > label { min-height: 44px; font-size: 12px; color: var(--secondary); }
+.quiet-ui .listening-tools input[type=checkbox] { width: 32px; height: 32px; }
+.quiet-ui .listening-tools label:has(input:disabled) { opacity: .48; cursor: default; }
+
+/* Keep idle/talk screens visually pure by hiding the inactive lyric-follow switch until a song plays. */
+.quiet-ui:not(.has-song) .listening-tools label:has(#lyrics-follow) { display: none; }
+
+.quiet-ui .switch {
+  width: 30px;
+  height: 18px;
+  background: var(--range-empty);
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+  transition: background-color 180ms var(--ease-settle);
+}
+
+.quiet-ui .switch::after {
+  width: 14px;
+  height: 14px;
+  box-shadow: 0 1px 4px rgba(18, 28, 56, .35);
+  transition: transform 260ms var(--ease-select);
+}
+
+.quiet-ui .toggle-label input:checked + .switch { background: #2463d1; }
+.quiet-ui .toggle-label input:checked + .switch::after { transform: translateX(12px); }
+.quiet-ui .track-heading .recommendation-settings > summary { width: 44px; }
+
+/* ---------- Record Stage & Status Pill ---------- */
+.quiet-ui .record-column .show-status {
+  padding: 4px 11px;
+  border-color: var(--glass-edge);
+  background: var(--glass-pill-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.quiet-ui .record-column .show-actions {
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.quiet-ui .record-column .song-actions {
+  gap: 2px;
+}
+
+.quiet-ui.has-current .record-stage { animation: record-settle 320ms var(--ease-settle); }
+
+@keyframes record-settle {
+  from { opacity: .72; scale: .96; }
+}
+
+/* ---------- Lyrics Optical Focal Hierarchy ---------- */
+.quiet-ui:not(.focus-mode) .lyrics-panel { padding-inline: 16px; }
+.quiet-ui .lyrics-panel::before { content: none; }
+
+.quiet-ui .lyrics-lines {
+  overflow-x: hidden;
+  mask-image: linear-gradient(transparent, #000 16%, #000 84%, transparent);
+  -webkit-mask-image: linear-gradient(transparent, #000 16%, #000 84%, transparent);
+}
+
+.quiet-ui .lyrics-lines:focus-within { mask-image: none; -webkit-mask-image: none; }
+
+.quiet-ui .lyric-line,
+.quiet-ui .focus-copy .lyric-line {
+  opacity: .42;
+  font-size: 27px;
+  font-weight: 520;
+  line-height: 1.52;
+  padding: 12px 4px;
+  color: var(--secondary);
+  transform-origin: left center;
+  transition: opacity 280ms var(--ease-settle), color 280ms var(--ease-settle), transform 340ms var(--ease-settle);
+}
+
+.quiet-ui .lyric-line:has(+ .current-line),
+.quiet-ui .lyric-line.current-line + .lyric-line {
+  opacity: .64;
+}
+
+.quiet-ui .lyric-line:hover {
+  opacity: .88;
+  background: none;
+}
+
+.quiet-ui .lyric-line.current-line {
+  opacity: 1;
+  color: var(--ink);
+  font-weight: 740;
+  transform: scale(1.022);
+}
+
+html[data-appearance=dark] .quiet-ui .lyric-line.current-line {
+  text-shadow: 0 0 28px rgba(145, 190, 255, .24);
+}
+
+.quiet-ui .lyric-line small { font-weight: 450; opacity: .82; margin-top: 4px; }
+.quiet-ui .lyrics-source { opacity: .58; font-size: 11px; }
+.quiet-ui .lyrics-status-row .icon-button { width: 44px; height: 44px; flex: none; }
+
+/* ---------- Quiet Footer ---------- */
+.quiet-ui .page-footer {
+  opacity: .48;
+  transition: opacity 180ms var(--ease-settle);
+}
+
+.quiet-ui .page-footer:hover,
+.quiet-ui .page-footer:focus-within {
+  opacity: .92;
+}
+
+/* ---------- Floating Player Dock ---------- */
+.quiet-ui .player-bar {
+  inset: auto max(var(--dock-gap), env(safe-area-inset-right)) calc(var(--dock-gap) + env(safe-area-inset-bottom)) max(var(--dock-gap), env(safe-area-inset-left));
+  width: auto;
+  max-width: 1368px;
+  margin-inline: auto;
+  height: var(--dock-height);
+  padding: 8px 22px;
+  border-radius: 30px;
+  transition: opacity 240ms var(--ease-settle), transform 260ms var(--ease-settle), background-color 220ms, border-color 220ms;
+}
+
+.quiet-ui .transport-buttons::before { content: none; }
+.quiet-ui .transport-buttons { gap: 10px; }
+.quiet-ui .player-bar .play-button { width: 46px; height: 46px; }
+.quiet-ui .player-bar .icon-button { width: 42px; height: 42px; }
+.quiet-ui #mini-cover { width: 50px; height: 50px; border-radius: 13px; box-shadow: 0 4px 14px rgba(14, 22, 46, .26); }
+.quiet-ui .track-summary strong { font-size: 14px; font-weight: 640; }
+.quiet-ui .track-summary span, .quiet-ui .player-lyric { font-size: 12px; }
+.quiet-ui .track-summary .player-lyric:disabled { display: none; }
+.quiet-ui .progress { margin-top: 2px; gap: 10px; }
+.quiet-ui .progress time { font-size: 11px; opacity: .78; }
+.quiet-ui .volume { gap: 6px; align-items: center; }
+.quiet-ui .player-sep { width: 1px; height: 18px; margin-inline: 4px; background: var(--glass-edge-strong); flex: none; }
+.quiet-ui .stop-button { color: var(--secondary); opacity: .78; }
+.quiet-ui .stop-button:hover:not(:disabled) { color: var(--coral); opacity: 1; background: color-mix(in srgb, var(--coral) 14%, transparent); }
+
+.quiet-ui .player-bar input[type=range] {
+  --range-fill: 0%;
+  --thumb-size: 13px;
+  --range-background: linear-gradient(90deg, var(--action-text) var(--range-fill), var(--range-empty) var(--range-fill));
+  appearance: none;
+  -webkit-appearance: none;
+  height: 30px;
+  margin: 0;
+  border-radius: 99px;
+  background: transparent;
+  touch-action: pan-y;
+}
+
+.quiet-ui .player-bar input[type=range]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--range-background);
+}
+
+.quiet-ui .player-bar input[type=range]::-moz-range-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--range-background);
+}
+
+.quiet-ui .player-bar input[type=range]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: var(--thumb-size);
+  height: var(--thumb-size);
+  margin-top: calc((5px - var(--thumb-size)) / 2);
+  border-radius: 50%;
+  border: 1px solid rgba(99, 116, 150, .35);
+  background: var(--range-thumb);
+  box-shadow: 0 2px 6px rgba(18, 28, 52, .32);
+  transition: transform 160ms var(--ease-settle);
+}
+
+.quiet-ui .player-bar input[type=range]::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--thumb-size);
+  height: var(--thumb-size);
+  border-radius: 50%;
+  border: 1px solid rgba(99, 116, 150, .35);
+  background: var(--range-thumb);
+  box-shadow: 0 2px 6px rgba(18, 28, 52, .32);
+  transition: transform 160ms var(--ease-settle);
+}
+
+.quiet-ui .player-bar input[type=range]:active::-webkit-slider-thumb { transform: scale(1.28); }
+.quiet-ui .player-bar input[type=range]:active::-moz-range-thumb { transform: scale(1.28); }
+.quiet-ui .player-bar input[type=range]:disabled { opacity: .42; cursor: default; }
+
+/* ---------- Drawers, Settings & Chat Polish ---------- */
+.quiet-ui .drawer-shade { animation: shade-in 200ms ease-out; }
+@keyframes shade-in { from { opacity: 0; } }
+
+.quiet-ui .utility-drawer {
+  --drawer-travel: translateX(20px);
+  border-radius: 28px;
+  opacity: 0;
+  transform: var(--drawer-travel);
+  top: calc(var(--header) + 6px);
+  right: max(18px, env(safe-area-inset-right));
+  transition: opacity 240ms var(--ease-settle), transform 280ms var(--ease-settle);
+  transition-behavior: allow-discrete;
+  transition-property: opacity, transform, display;
+}
+
+.quiet-ui .utility-drawer[open] { opacity: 1; transform: none; }
+.quiet-ui .utility-drawer:not([open]) { pointer-events: none; }
+
+@starting-style {
+  .quiet-ui .utility-drawer[open] { opacity: 0; transform: var(--drawer-travel); }
+}
+
+.quiet-ui .drawer-heading {
+  padding: 12px 18px 10px;
+  margin: 0 6px;
+  border-color: var(--glass-edge);
+}
+
+.quiet-ui .drawer-heading h2 { font-size: 20px; font-weight: 710; letter-spacing: -.01em; }
+.quiet-ui .drawer-heading .icon-button { width: 40px; height: 40px; background: var(--glass-pressed); }
+
+.quiet-ui .utility-drawer .theme-card {
+  border-radius: 16px;
+  background: var(--white);
+  color: var(--ink);
+  border-color: var(--glass-edge);
+}
+
+.quiet-ui .utility-drawer .theme-card.selected {
+  border-color: var(--action-text);
+  box-shadow: 0 0 0 1px var(--action-text), 0 8px 20px rgba(28, 86, 196, .18);
+}
+
+.quiet-ui .utility-drawer .theme-card img { height: 96px; }
+.quiet-ui .utility-drawer .theme-card strong { font-size: 14px; }
+.quiet-ui .utility-drawer .theme-card small { font-size: 12px; }
+
+.quiet-ui .utility-drawer .library-tabs {
+  --tab-count: 3;
+  border: 0;
+  border-radius: 999px;
+  background: var(--glass-pressed);
+}
+
+.quiet-ui .utility-drawer .library-tabs button { min-height: 40px; border: 0; padding: 4px; }
+.quiet-ui .utility-drawer .queue-item button,
+.quiet-ui .utility-drawer .library-list button,
+.quiet-ui .chat-entry.user p { border-radius: 14px; }
+.quiet-ui .chat-entry.song { border-radius: 10px; }
+.quiet-ui .chat-composer { background: transparent; border-color: var(--glass-edge); }
+.quiet-ui .utility-drawer .chat-form { border-radius: 20px; background: var(--white); border-color: var(--glass-edge-strong); }
+
+/* Auto-compact chat intro once real messages exist so conversation gets vertical breathing room. */
+.quiet-ui .utility-drawer .chat-log:has(.chat-entry) .host-intro {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--glass-edge);
+}
+
+.quiet-ui .utility-drawer .chat-log:has(.chat-entry) .host-intro .host-avatar {
+  width: 24px;
+  height: 24px;
+  margin: 0;
+}
+
+.quiet-ui .utility-drawer .chat-log:has(.chat-entry) .host-intro .host-avatar .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.quiet-ui .utility-drawer .chat-log:has(.chat-entry) .host-intro .tiny-label {
+  margin: 0;
+}
+
+.quiet-ui .utility-drawer .chat-log:has(.chat-entry) .host-intro h3,
+.quiet-ui .utility-drawer .chat-log:has(.chat-entry) .host-intro p {
+  display: none;
+}
+
+/* Keep message counter silent until approaching the 1000-character limit. */
+.quiet-ui #message-count:not(.near-limit) { display: none; }
+
+/* Custom animated chevron replacing raw native browser <details> triangle. */
+.quiet-ui .conversation .transcript summary,
+.quiet-ui .recommendation-options details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quiet-ui .conversation .transcript summary::-webkit-details-marker,
+.quiet-ui .recommendation-options details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.quiet-ui .conversation .transcript summary::before,
+.quiet-ui .recommendation-options details > summary::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  flex: none;
+  background: currentColor;
+  mask: url(assets/ChevronDown.svg) center / contain no-repeat;
+  -webkit-mask: url(assets/ChevronDown.svg) center / contain no-repeat;
+  transform: rotate(-90deg);
+  transition: transform 200ms var(--ease-settle);
+  opacity: .72;
+}
+
+.quiet-ui .conversation .transcript[open] > summary::before,
+.quiet-ui .recommendation-options details[open] > summary::before {
+  transform: rotate(0deg);
+  opacity: 1;
+}
+
+.quiet-ui .recommendation-options {
+  top: calc(100% + 8px);
+  border-radius: 22px;
+  transform-origin: top right;
+}
+
+.quiet-ui .recommendation-settings[open] > summary { background: var(--glass-pressed); }
+.quiet-ui .recommendation-settings[open] > .recommendation-options { animation: glass-pop-in 200ms var(--ease-settle); }
+.quiet-ui .recommendation-options h3 { font-size: 14px; }
+.quiet-ui .recommendation-options .toggle-label { font-size: 13px; }
+.quiet-ui .recommendation-consent { font-size: 12px; }
+
+html[data-appearance] .quiet-ui .notice {
+  background: var(--glass-sheet);
+  color: var(--ink);
+  border: 1px solid var(--glass-edge-strong);
+  border-left: 1px solid var(--glass-edge-strong);
+  border-radius: 20px;
+  padding: 10px 14px;
+  box-shadow: var(--glass-sheet-shadow);
+  animation: glass-pop-in 200ms var(--ease-settle);
+}
+
+html[data-appearance] .quiet-ui .send-button:not(:disabled) {
+  background: linear-gradient(160deg, rgba(255, 255, 255, .28), transparent 58%), #2463d1;
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .34),
+    0 6px 16px rgba(24, 76, 178, .34);
+}
+
+html[data-appearance] .quiet-ui .send-button:hover:not(:disabled) {
+  background: linear-gradient(160deg, rgba(255, 255, 255, .34), transparent 58%), #2d6fe0;
+}
+
+.quiet-ui .notice .text-button {
+  min-height: 34px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--selection);
+  color: var(--action-text);
+  text-decoration: none;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.quiet-ui .notice .text-button:hover {
+  background: var(--glass-pressed);
+}
+
+/* Tooltips ONLY on true hover-capable fine pointers — eliminates sticky touch tooltips. */
+.quiet-ui [data-tip]::after {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quiet-ui [data-tip]:hover::after {
+    display: block;
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 11px;
+    font-weight: 520;
+    background: rgba(20, 24, 34, .92);
+    color: #f5f7fc;
+    border: 1px solid rgba(255, 255, 255, .14);
+    box-shadow: 0 8px 22px rgba(6, 10, 20, .32);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+}
+
+@keyframes glass-pop-in {
+  from { opacity: 0; scale: .96; }
+}
+
+/* ---------- Desktop Breakpoints ---------- */
+@media (min-width: 801px) {
+  .quiet-ui.has-current .player-bar,
+  .quiet-ui:not(.has-current) .player-bar {
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 1.25fr) minmax(140px, 1fr);
+    padding-inline: 22px;
+    column-gap: 20px;
+  }
+
+  .quiet-ui.has-current .track-summary { grid-column: 1; width: 100%; }
+  .quiet-ui.has-current .transport { grid-column: 2; }
+  .quiet-ui.has-current .volume { grid-column: 3; }
+}
+
+@media (min-width: 1100px) {
+  .quiet-ui .page-header .brand { margin-right: auto; }
+  .quiet-ui .page-header nav { position: absolute; left: 50%; transform: translateX(-50%); }
+  .quiet-ui:not(.has-current):not(.focus-mode) .track-heading { justify-content: center; }
+  .quiet-ui:not(.has-current):not(.focus-mode) .track-title-group { align-items: center; text-align: center; }
+  .quiet-ui:not(.has-current):not(.focus-mode) .track-heading .listening-tools { position: absolute; left: calc(100% + 28px); }
+}
+
+@media (max-width: 1000px) {
+  .quiet-ui main,
+  .quiet-ui.focus-mode main {
+    padding-left: max(22px, env(safe-area-inset-left));
+    padding-right: max(22px, env(safe-area-inset-right));
+  }
+
+  .quiet-ui .lyric-line, .quiet-ui .focus-copy .lyric-line { font-size: 23px; }
+  .quiet-ui .page-header .visit-stats { min-width: 0; }
+  .quiet-ui .page-header .visit-label-tail { display: none; }
+}
+
+/* ---------- Tablet & Mobile Shared (<= 800px) ---------- */
+@media (max-width: 800px) {
+  .quiet-ui { --header: calc(58px + env(safe-area-inset-top)); }
+  .quiet-ui .page-header, .quiet-ui.focus-mode .page-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--header);
+    gap: 6px 8px;
+  }
+  .quiet-ui .page-header .brand { margin-right: 0; }
+  .quiet-ui .page-header .view-actions { margin-left: auto; }
+  .quiet-ui .page-header .demo-badge { position: static; margin: 0; }
+  .quiet-ui .page-header nav { min-width: 0; }
+  .quiet-ui .page-header .visit-stats { padding-inline: 8px; }
+  .quiet-ui .track-heading h2 { font-size: 22px; }
+  .quiet-ui .track-subtitle { font-size: 12px; }
+  .quiet-ui .track-heading .listening-tools { gap: 6px; }
+  .quiet-ui .track-heading .listening-tools > label { gap: 4px; }
+  .quiet-ui .player-bar .play-button { width: 44px; height: 44px; }
+  .quiet-ui .player-bar #seek { height: 34px; }
+  .quiet-ui #mini-cover { width: 42px; height: 42px; border-radius: 11px; }
+  .quiet-ui .track-summary strong { font-size: 13px; }
+  .quiet-ui .track-summary span, .quiet-ui .player-lyric { font-size: 11px; }
+  .quiet-ui .volume input { width: 66px; }
+  .quiet-ui .volume > span { width: 26px; }
+}
+
+/* ---------- Tablet (601px - 800px, e.g. iPad Portrait 768x1024) ---------- */
+@media (min-width: 601px) and (max-width: 800px) {
+  .quiet-ui {
+    --header: calc(114px + env(safe-area-inset-top));
+    --dock-height: 98px;
+    --player: calc(var(--dock-height) + 2 * var(--dock-gap));
+  }
+
+  .quiet-ui .page-header, .quiet-ui.focus-mode .page-header {
+    display: grid;
+    grid-template-columns: auto auto 1fr auto;
+    grid-template-rows: 54px 52px;
+    align-items: center;
+    gap: 4px 10px;
+    height: var(--header);
+  }
+
+  .quiet-ui .page-header .brand { grid-column: 1; grid-row: 1; }
+  .quiet-ui .page-header .demo-badge { grid-column: 2; grid-row: 1; justify-self: start; }
+  .quiet-ui .page-header .visit-stats { grid-column: 3; grid-row: 1; justify-self: end; }
+  .quiet-ui .page-header .view-actions { grid-column: 4; grid-row: 1; justify-self: end; margin-left: 0; }
+  .quiet-ui .page-header nav { grid-column: 1 / -1; grid-row: 2; width: 380px; justify-self: center; }
+
+  .quiet-ui .record-column .show-summary { flex: none; }
+
+  .quiet-ui .player-bar {
+    grid-template-columns: minmax(0, 1fr) minmax(240px, 1.3fr) auto;
+    grid-template-rows: 1fr;
+    column-gap: 14px;
+    row-gap: 0;
+    padding: 8px 18px;
+    height: var(--dock-height);
+  }
+
+  .quiet-ui .track-summary { grid-column: 1; grid-row: 1; }
+  .quiet-ui .transport { grid-column: 2; grid-row: 1; }
+  .quiet-ui .volume { grid-column: 3; grid-row: 1; }
+  .quiet-ui .volume > span { display: none; }
+}
+
+/* ---------- Mobile Portrait (<= 600px) — Maximum Listening Breathing Room ---------- */
+@media (max-width: 600px) {
+  .quiet-ui {
+    --dock-gap: 8px;
+    --dock-height: 92px;
+    --tab-bar-height: 58px;
+    --player: calc(var(--dock-height) + var(--tab-bar-height) + 3 * var(--dock-gap));
+  }
+
+  /* Idle mobile: hide the empty disabled dock so the landing screen is pure record + CTA + tab bar. */
+  .quiet-ui:not(.has-current):not(.preparing-programme):not(.drawer-open) {
+    --player: calc(var(--tab-bar-height) + 2 * var(--dock-gap));
+  }
+
+  .quiet-ui:not(.has-current):not(.preparing-programme):not(.drawer-open) .player-bar {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(18px);
+  }
+
+  /* When a drawer opens on mobile while playing, gently expand dock to show compact mini-track info. */
+  .quiet-ui.has-current.drawer-open {
+    --dock-height: 64px;
+    --player: calc(var(--dock-height) + var(--tab-bar-height) + 3 * var(--dock-gap));
+  }
+
+  /* Hide redundant ICP/copyright footer bar during active mobile listening to give lyrics +24px. */
+  .quiet-ui.has-current .page-footer { display: none; }
+
+  .quiet-ui main,
+  .quiet-ui.focus-mode main {
+    padding-left: max(14px, env(safe-area-inset-left));
+    padding-right: max(14px, env(safe-area-inset-right));
+  }
+
+  .quiet-ui .page-header, .quiet-ui.focus-mode .page-header {
+    flex-wrap: nowrap;
+    height: var(--header);
+    gap: 6px;
+  }
+
+  .quiet-ui .view-actions .actions-sep { display: none; }
+
+  .quiet-ui .page-header nav {
+    position: fixed;
+    inset: auto max(var(--dock-gap), env(safe-area-inset-right)) calc(var(--dock-gap) + env(safe-area-inset-bottom)) max(var(--dock-gap), env(safe-area-inset-left));
+    width: auto;
+    height: var(--tab-bar-height);
+    z-index: 52;
+  }
+
+  .quiet-ui .page-header nav .nav-link {
+    flex-direction: column;
+    gap: 2px;
+    font-size: 11px;
+    line-height: 1.2;
+    padding: 4px;
+  }
+
+  .quiet-ui .page-header nav .nav-link .icon { width: 19px; height: 19px; }
+
+  /* Compact single-tier mobile dock: remove unusable iOS/mobile volume slider & destructive stop button. */
+  .quiet-ui .player-bar {
+    bottom: calc(var(--tab-bar-height) + 2 * var(--dock-gap) + env(safe-area-inset-bottom));
+    height: var(--dock-height);
+    border-radius: 26px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 1fr;
+    padding: 6px 16px 8px;
+    gap: 0;
+  }
+
+  .quiet-ui .player-bar .volume { display: none; }
+
+  /* On the listening screen itself, title & lyrics are already visible — keep the dock pure transport + scrubber. */
+  .quiet-ui:not(.drawer-open) .player-bar .track-summary { display: none; }
+  .quiet-ui:not(.drawer-open) .player-bar .transport {
+    grid-column: 1;
+    grid-row: 1;
+    max-width: none;
+  }
+
+  /* When browsing a drawer on mobile, dock switches to sleek 64px Apple Music mini-player strip. */
+  .quiet-ui.drawer-open .player-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 1fr;
+    column-gap: 10px;
+    padding: 8px 12px;
+    border-radius: 22px;
+  }
+
+  .quiet-ui.drawer-open .player-bar .track-summary {
+    display: flex;
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .quiet-ui.drawer-open .player-bar #mini-cover { width: 40px; height: 40px; border-radius: 10px; }
+  .quiet-ui.drawer-open .player-bar .transport { grid-column: 2; grid-row: 1; width: auto; }
+  .quiet-ui.drawer-open .player-bar .progress { display: none; }
+  .quiet-ui.drawer-open .player-bar #previous { display: none; }
+  .quiet-ui.drawer-open .player-bar .transport-buttons { gap: 4px; }
+  .quiet-ui.drawer-open .player-bar .play-button { width: 40px; height: 40px; }
+  .quiet-ui.drawer-open .player-bar .icon-button { width: 38px; height: 38px; }
+
+  .quiet-ui .track-heading h2 { font-size: 20px; }
+  .quiet-ui .track-subtitle { font-size: 11px; }
+  .quiet-ui .track-heading .listening-tools > label { font-size: 11px; }
+  .quiet-ui .listening-tools .switch { width: 25px; height: 16px; }
+  .quiet-ui .listening-tools .switch::after { width: 12px; height: 12px; }
+  .quiet-ui .listening-tools input:checked + .switch::after { transform: translateX(9px); }
+  .quiet-ui .lyric-line, .quiet-ui .focus-copy .lyric-line { font-size: 21px; padding: 10px 2px; }
+
+  /* Align mobile status pill flush-left right above the action icons. */
+  .quiet-ui.has-current .record-column .show-status {
+    margin-inline: 0;
+    justify-content: flex-start;
+    font-size: 11px;
+  }
+
+  .quiet-ui.has-current .record-column .show-actions {
+    margin-top: 4px;
+    gap: 2px;
+  }
+
+  html[data-appearance] .quiet-ui.has-programme:not(.preparing-programme) #generate {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 11px;
+    font-size: 11px;
+  }
+
+  .quiet-ui .record-column .song-actions .icon-button {
+    width: 38px;
+    height: 38px;
+  }
+
+  .quiet-ui:not(.has-current):not(.focus-mode) .record-column .cover-wrap {
+    width: min(68vw, 290px, var(--record-room, 290px));
+  }
+
+  .quiet-ui .utility-drawer {
+    --drawer-travel: translateY(24px);
+    top: auto;
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - var(--player) - env(safe-area-inset-bottom) - var(--header) - 12px);
+    border-radius: 26px;
+  }
+
+  .quiet-ui .utility-drawer[data-panel=conversation] {
+    width: auto;
+    max-height: none;
+    top: var(--chat-top, calc(var(--header) + 6px));
+  }
+
+  .quiet-ui .drawer-heading { padding: 8px 14px; }
+  .quiet-ui .drawer-heading h2 { font-size: 18px; }
+}
+
+@media (max-width: 470px) {
+  .quiet-ui .page-header .demo-badge { font-size: 10px; padding: 2px 7px; }
+  .quiet-ui .page-header .visit-stats { min-width: 0; font-size: 9px; gap: 4px; }
+  .quiet-ui .page-header .visit-stat { gap: 2px; }
+  .quiet-ui .page-header .visit-stats b { font-size: 10px; }
+  .quiet-ui .track-heading .listening-tools { gap: 3px; }
+  .quiet-ui .track-summary { gap: 8px; }
+}
+
+@media (max-width: 360px) {
+  .quiet-ui .page-header .brand { gap: 5px; }
+  .quiet-ui .page-header .brand strong { font-size: 18px; }
+  .quiet-ui .page-header .visit-stats { padding-inline: 4px; }
+  .quiet-ui .page-header .visit-stat { flex-direction: column; gap: 2px; }
+  .quiet-ui .track-heading h2 { font-size: 18px; }
+}
+
+@media (max-height: 520px) and (min-width: 801px) {
+  .quiet-ui { --header: calc(60px + env(safe-area-inset-top)); }
+}
+
+@media (max-height: 520px) and (orientation: landscape) and (max-width: 800px) {
+  .quiet-ui {
+    --header: calc(56px + env(safe-area-inset-top));
+    --dock-height: 92px;
+    --player: calc(var(--dock-height) + 2 * var(--dock-gap));
+  }
+  .quiet-ui .page-header nav { position: relative; inset: auto; width: auto; height: auto; margin-inline: auto; }
+  .quiet-ui .page-header nav .nav-link { flex-direction: row; padding-inline: 8px; }
+  .quiet-ui .player-bar {
+    bottom: calc(var(--dock-gap) + env(safe-area-inset-bottom));
+    grid-template-columns: minmax(0, 1fr) minmax(200px, 1.4fr) auto;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+  .quiet-ui .player-bar .track-summary { display: flex; grid-column: 1; }
+  .quiet-ui .player-bar .transport { grid-column: 2; grid-row: 1; }
+  .quiet-ui .player-bar .volume { display: flex; grid-column: 3; }
+  .quiet-ui .transport-buttons { gap: 4px; }
+}
+
+/* ---------- Accessibility Preferences ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .quiet-ui .page-header nav::before,
+  .quiet-ui .library-tabs::before,
+  .quiet-ui .conversation .transcript summary::before,
+  .quiet-ui .recommendation-options details > summary::before { transition: none; }
+  .quiet-ui .lyric-line.current-line,
+  .quiet-ui :is(.icon-button, .primary-button, .play-button, .nav-link, .library-tabs button, .theme-card, .recommendation-settings > summary):active:not(:disabled) { transform: none; }
+  .quiet-ui .player-bar input[type=range]:active::-webkit-slider-thumb { transform: none; }
+  .quiet-ui .player-bar input[type=range]:active::-moz-range-thumb { transform: none; }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .quiet-ui::before,
+  .quiet-ui::after { display: none; }
+  .quiet-ui .page-header nav,
+  .quiet-ui .player-bar,
+  .quiet-ui .utility-drawer,
+  .quiet-ui .recommendation-options,
+  html[data-appearance] .quiet-ui .notice {
+    background: var(--glass-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border-color: var(--secondary);
+  }
+}
+
+@media (forced-colors: active) {
+  .quiet-ui .page-header nav .nav-link.active,
+  .quiet-ui .utility-drawer .library-tabs [aria-selected=true] {
+    outline: 2px solid LinkText;
+    outline-offset: -3px;
+  }
+
+  .quiet-ui .icon { forced-color-adjust: none; background-color: ButtonText; }
+  .quiet-ui .player-bar input[type=range] { appearance: auto; -webkit-appearance: auto; }
+}

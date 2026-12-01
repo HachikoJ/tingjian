@@ -1,16 +1,50 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-appearance="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark light">
   <title>开源致谢 · 听间</title>
   <link rel="icon" href="assets/brand.svg" type="image/svg+xml">
+  <script>try{var a=localStorage.getItem('tingjian.appearance.v1');if(a==='light'||a==='dark')document.documentElement.dataset.appearance=a}catch{}</script>
   <style>
-    :root{color-scheme:light;--bg:#fafbfc;--text:#25292f;--muted:#656d77;--line:#dfe3e8;--accent:#245db0;--hover:#eef2f7}
-    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:0;font-size:15px;line-height:1.8}main{max-width:840px;margin:auto;padding:24px 28px 48px}header{display:flex;align-items:center;gap:12px;padding-bottom:22px;border-bottom:1px solid var(--line)}.brand{display:inline-flex;align-items:center;gap:10px;color:var(--text);text-decoration:none;font-size:21px;font-weight:650}.brand img{width:34px;height:34px}.languages{display:flex;margin-left:auto;gap:4px}.languages button{min-height:36px;padding:4px 10px;border:0;border-radius:4px;background:transparent;color:var(--muted);font:inherit;font-size:13px;cursor:pointer}.languages button[aria-pressed="true"]{background:var(--hover);color:var(--text);font-weight:600}h1{font-size:28px;line-height:1.3;margin:30px 0 10px}h2{font-size:17px;line-height:1.5;margin:0 0 5px}h3{font-size:15px;margin:20px 0 6px}a{color:var(--accent);text-underline-offset:4px;overflow-wrap:anywhere}p{margin:6px 0 12px}.intro{color:var(--muted);margin-bottom:24px}.credit{display:grid;grid-template-columns:190px minmax(0,1fr);gap:24px;padding:20px 0;border-top:1px solid var(--line)}.credit p:last-child{margin-bottom:0}.credit h2 a{color:var(--text);text-decoration:none}.credit h2 a:hover{text-decoration:underline}.byline{display:block;color:var(--muted);font-size:13px}details{border-top:1px solid var(--line);padding:16px 0}summary{cursor:pointer;min-height:32px;font-weight:600}details .detail-content{padding:0 0 4px 18px;color:var(--muted)}code{font-size:12px;overflow-wrap:anywhere}footer{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px 22px;padding-top:20px;font-size:13px}footer a{display:inline-flex;align-items:center;gap:5px}footer img{width:14px;height:14px;opacity:.65}a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #86b5fa;outline-offset:4px}
-    @media(max-width:560px){main{padding:20px 20px 32px}.credit{grid-template-columns:1fr;gap:6px;padding:18px 0}h1{font-size:25px}.languages button{padding:4px 8px}footer{gap:12px 18px}}
-    @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#171a1e;--text:#edf0f3;--muted:#a7afb9;--line:#333941;--accent:#91baff;--hover:#2b3139}footer img{filter:invert(1)}}
+    :root{color-scheme:light;--bg:#f6f7fb;--surface:rgba(255,255,255,.78);--text:#21252e;--muted:#636b78;--line:rgba(45,62,102,.14);--accent:#2463d1;--hover:rgba(42,78,148,.08);--wash:#dce6f6}
+    html[data-appearance=dark]{color-scheme:dark;--bg:#12151d;--surface:rgba(28,33,48,.76);--text:#f3f5fb;--muted:#aeb7cb;--line:rgba(186,206,248,.16);--accent:#9ec5ff;--hover:rgba(203,220,255,.10);--wash:#212b45}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100dvh;background:radial-gradient(ellipse 75% 55% at 24% 12%,color-mix(in srgb,var(--wash) 52%,transparent),transparent 72%),var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:0;font-size:15px;line-height:1.8}
+    main{max-width:840px;margin:auto;padding:28px 28px 56px}
+    header{display:flex;align-items:center;gap:12px;padding-bottom:22px;border-bottom:1px solid var(--line)}
+    .brand{display:inline-flex;align-items:center;gap:10px;min-height:44px;border-radius:14px;color:var(--text);text-decoration:none;font-size:21px;font-weight:720;letter-spacing:-.01em}
+    .brand img{width:36px;height:36px;border-radius:9px}
+    .languages{display:flex;margin-left:auto;gap:0;padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:999px;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+    .languages button{min-height:38px;padding:4px 14px;border:0;border-radius:999px;background:transparent;color:var(--muted);font:inherit;font-size:13px;cursor:pointer;transition:background-color 160ms,color 160ms,transform 170ms cubic-bezier(.2,.8,.25,1)}
+    .languages button[aria-pressed="true"]{background:var(--hover);color:var(--accent);font-weight:650;box-shadow:inset 0 0 0 1px var(--line)}
+    .languages button:active{transform:scale(.94)}
+    h1{font-size:32px;font-weight:720;letter-spacing:-.015em;line-height:1.3;margin:32px 0 10px}
+    h2{font-size:17px;line-height:1.5;margin:0 0 5px}
+    h3{font-size:15px;margin:20px 0 6px}
+    a{color:var(--accent);text-underline-offset:4px;overflow-wrap:anywhere}
+    p{margin:6px 0 12px}
+    .intro{color:var(--muted);margin-bottom:24px}
+    .credit{display:grid;grid-template-columns:190px minmax(0,1fr);gap:24px;padding:22px 0;border-top:1px solid var(--line)}
+    .credit p:last-child{margin-bottom:0}
+    .credit h2 a{color:var(--text);text-decoration:none}
+    .credit h2 a:hover{text-decoration:underline}
+    .byline{display:block;color:var(--muted);font-size:13px}
+    details{border-top:1px solid var(--line);padding:16px 0}
+    summary{cursor:pointer;min-height:44px;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px}
+    summary::-webkit-details-marker{display:none}
+    summary::before{content:"";width:16px;height:16px;flex:none;background:currentColor;mask:url(assets/ChevronDown.svg) center/contain no-repeat;-webkit-mask:url(assets/ChevronDown.svg) center/contain no-repeat;transform:rotate(-90deg);transition:transform 200ms cubic-bezier(.2,.8,.25,1);opacity:.72}
+    details[open]>summary::before{transform:rotate(0deg);opacity:1}
+    details .detail-content{padding:4px 0 4px 24px;color:var(--muted)}
+    code{font-size:12px;overflow-wrap:anywhere}
+    footer{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px 22px;padding-top:20px;font-size:13px}
+    footer a{display:inline-flex;align-items:center;gap:5px;min-height:44px}
+    footer img{width:14px;height:14px;opacity:.68}
+    html[data-appearance=dark] footer img{filter:invert(1)}
+    a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #86b5fa;outline-offset:4px}
+    @media(max-width:560px){main{padding:20px 20px 36px}.credit{grid-template-columns:1fr;gap:6px;padding:18px 0}h1{font-size:28px}.languages button{padding:4px 10px}footer{gap:12px 18px}}
+    @media(prefers-reduced-motion:reduce){.languages button,summary::before{transition:none}.languages button:active{transform:none}}
   </style>
 </head>
 <body>

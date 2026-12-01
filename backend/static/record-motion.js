@@ -100,7 +100,7 @@ export function createRecordMotion(stages, audio) {
         context.quadraticCurveTo(point[0], point[1], (point[0] + next[0]) / 2, (point[1] + next[1]) / 2);
       });
       context.closePath();
-      const color = layer % 3 === 1 ? '196,119,145' : dark ? '97,196,201' : '64,151,160';
+      const color = layer % 3 === 1 ? '145,132,216' : dark ? '137,181,245' : '74,121,192';
       context.fillStyle = `rgba(${color},${(dark ? .11 : .09) + swell * .045})`;
       context.fill();
       context.strokeStyle = `rgba(${color},${(dark ? .27 : .2) + swell * .12})`;
@@ -173,6 +173,7 @@ export function createRecordMotion(stages, audio) {
       } else {
         cancelAnimationFrame(frame); frame = null;
         releaseAnalysis();
+        paint();
         audioContext?.suspend().catch(() => {});
       }
     }

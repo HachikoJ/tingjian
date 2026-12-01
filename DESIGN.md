@@ -1,5 +1,14 @@
 # 听间设计约定
 
+## Liquid Glass 界面
+
+听间以 iOS 27 的 Liquid Glass 为视觉参考。导航、播放器、抽屉和设置浮层采用半透明材质、细高光与同心圆角。主题图融入页面背景，歌词、主题列表与对话内容保持清晰的实色层次。配色沿用听间蓝，唱片波幕收敛到蓝紫色。使用系统中文字体、现有品牌图标和 Lucide 图标。 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) [WWDC26 设计指南](https://developer.apple.com/wwdc26/guides/design/)
+
+- 600 CSS 像素及以下的竖屏将四项主导航放在浮动播放条下方，并为安全区留位。较宽视口保留顶部导航。手机的电台和节目面板从下方显现，桌面保持右侧抽屉。点歌面板随可见视口调整高度，关闭后恢复入口焦点。 [Apple 标签栏指南](https://developer.apple.com/design/human-interface-guidelines/tab-bars)
+- 选中指示、开关、按钮按压、抽屉和歌词高亮使用短过渡。跳播和音量使用原生滑杆，填色跟随实际值。减少动效模式取消非必要的位移和动画，减少透明度或高对比度偏好启用实色界面。 [Apple 动效指南](https://developer.apple.com/design/human-interface-guidelines/motion)
+
+以下设计记录补充内容、数据和交互规则，外观与布局以本节及当前实现为准。
+
 - 产品名：听间 / Tingjian；AI 主持人保留小蓝。产品名称不构成商标可用性的法律结论。
 - 受众：希望少做选择、按主题连续听歌的个人听众。
 - 方向：轻量音乐播放器。主色为冷白与石墨灰，蓝色用于播放和选择，珊瑚红用于提醒。复用已设计的对话声波标记。
