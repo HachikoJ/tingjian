@@ -2,13 +2,14 @@
 function createListeningExperience(actions) {
   const get = id => document.getElementById(id);
   const storageKey = actions.demo ? 'tingjian.demo.library.v1' : 'tingjian.library.v1';
+  const historyLimit = 300;
   let storageAvailable = true, library = { favorites: [], history: [] };
   let lastRecordedItem = null, metadataKey = '';
   const validEntry = entry => entry && typeof entry.title === 'string' && entry.title.trim() && entry.title.length <= 500 && typeof entry.theme === 'string' && entry.theme.length <= 100 && Number.isFinite(entry.at) && Number.isFinite(new Date(entry.at).getTime());
   const cleanEntries = (entries, limit) => Array.isArray(entries) ? entries.filter(validEntry).slice(0, limit).map(({ title, theme, at }) => ({ title, theme, at })) : [];
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey) || 'null');
-    if (stored) library = { favorites: cleanEntries(stored.favorites, 100), history: cleanEntries(stored.history, 50) };
+    if (stored) library = { favorites: cleanEntries(stored.favorites, 100), history: cleanEntries(stored.history, historyLimit) };
   } catch { storageAvailable = false; }
 
   function persist() {
@@ -63,7 +64,7 @@ function createListeningExperience(actions) {
     if (mode !== 'media' || item?.kind !== 'song' || item === lastRecordedItem) return;
     lastRecordedItem = item;
     const entry = { title: item.title.slice(0, 500), theme: theme.name, at: Date.now() };
-    library.history = [entry, ...library.history.filter(old => old.title !== entry.title)].slice(0, 50);
+    library.history = [entry, ...library.history.filter(old => old.title !== entry.title)].slice(0, historyLimit);
     persist(); renderLibrary();
   }
 

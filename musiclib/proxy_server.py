@@ -10,12 +10,14 @@ from functools import partial
 import json
 import math
 import os
+import random
 import re
 import sqlite3
 import time
 from collections import OrderedDict
 from concurrent.futures import Future
 from threading import Event, Lock
+from typing import Annotated
 import urllib.parse
 import urllib.error
 import urllib.request
@@ -62,12 +64,21 @@ PLAY_CDN_DOMAINS = ("joox.com", "126.net", "163.com", "qq.com", "kuwo.cn", "sycd
 _play_cache = OrderedDict()
 _play_cache_lock = Lock()
 _recording_cache = OrderedDict()
+_discovery_cache = OrderedDict()
+_discovery_lock = Lock()
+DISCOVERY_CACHE_SIZE = 2000
 API_LIMIT = 45
 API_WINDOW = 300
 # Playlist/playback resolution must leave room for the first song's lyric
 # request.  This is a reserve inside the same rolling upstream budget, not an
 # extra allowance; lyric requests are the only callers allowed to consume it.
 LYRIC_QUOTA_RESERVE = max(1, int(os.getenv("GD_LYRIC_QUOTA_RESERVE", "3")))
+# Background episodes share the same quota, but cannot spend the slice needed
+# for current-song recovery and lyrics.
+PREFETCH_QUOTA_RESERVE = max(12, LYRIC_QUOTA_RESERVE)
+# A difficult recording must yield to the other episode candidates. Cache hits
+# and followers of existing upstream calls do not consume this per-song slice.
+PREFETCH_RESOLVE_CALL_LIMIT = 6
 API_CACHE_SIZE = 512
 _quota = RollingQuota(default_quota_path(), API_LIMIT, API_WINDOW)
 _api_cache = OrderedDict()
@@ -76,6 +87,9 @@ _api_lock = Lock()
 _emergency_cooldown_until = 0
 _unsupported = {}
 _request_cancel = ContextVar("request_cancel", default=None)
+_request_prefetch = ContextVar("request_prefetch", default=False)
+_request_prefetch_calls = ContextVar("request_prefetch_calls", default=None)
+_request_candidate_limit = ContextVar("request_candidate_limit", default=PREFETCH_RESOLVE_CALL_LIMIT)
 RESOLVE_BUDGET = 44
 ALLOW_FULL_LYRICS = os.getenv("ALLOW_FULL_LYRICS", "1").lower() in {"1", "true", "yes"}
 
@@ -91,6 +105,12 @@ def _check_cancelled():
     event = _request_cancel.get()
     if event is not None and event.is_set():
         raise ResolveFailure("cancelled")
+
+
+def _request_quota_reserve(kind):
+    if _request_prefetch.get():
+        return PREFETCH_QUOTA_RESERVE
+    return 0 if kind == "lyric" else LYRIC_QUOTA_RESERVE
 
 
 def _quota_state(reserve=False, cooldown=0, reserve_limit=0):
@@ -136,9 +156,14 @@ def http_get(url, tries=1, timeout=PLAY_TIMEOUT):
         pending = _api_pending.get(url)
         if pending is None:
             _check_cancelled()
-            reserve_limit = 0 if kind == "lyric" else LYRIC_QUOTA_RESERVE
+            prefetch_calls = _request_prefetch_calls.get()
+            if prefetch_calls is not None and prefetch_calls >= _request_candidate_limit.get():
+                raise ResolveFailure("temporary")
+            reserve_limit = _request_quota_reserve(kind)
             if _quota_state(reserve=True, reserve_limit=reserve_limit)["status"] == "limited":
                 return 429, b""
+            if prefetch_calls is not None:
+                _request_prefetch_calls.set(prefetch_calls + 1)
             pending = _api_pending[url] = Future()
             owner = True
         else:
@@ -199,8 +224,8 @@ def _retry_after(reserve_limit=0):
 
 
 @app.get("/availability")
-def availability():
-    return _quota_state()
+def availability(reserve_limit: int = 0):
+    return _quota_state(reserve_limit=max(0, min(44, reserve_limit)))
 
 
 def _api_data(kind, source, deadline, **params):
@@ -212,7 +237,7 @@ def _api_data(kind, source, deadline, **params):
     code, body = http_get(f"{API}?{query}", timeout=min(PLAY_TIMEOUT, remaining))
     _check_cancelled()
     if code == 429:
-        reserve_limit = 0 if kind == "lyric" else LYRIC_QUOTA_RESERVE
+        reserve_limit = _request_quota_reserve(kind)
         raise ResolveFailure("limited", _retry_after(reserve_limit))
     if time.monotonic() >= deadline:
         raise ResolveFailure("temporary")
@@ -566,6 +591,139 @@ class ResolveRequest(BaseModel):
     source: str = Field(default="", max_length=32)
     id: str = Field(default="", max_length=200)
     exclude: list[ExcludedTrack] = Field(default_factory=list, max_length=100)
+    prefetch: bool = False
+    recommendation: bool = False
+    discovery: bool = False
+
+
+class CachedRequest(BaseModel):
+    exclude: list[Annotated[str, Field(max_length=500)]] = Field(default_factory=list, max_length=500)
+    limit: int = Field(default=16, ge=1, le=16)
+
+
+def cached_tracks(payload):
+    """Return previously verified recordings using CDN probes only."""
+    excluded = {re.sub(r"\s+", "", simplified(title)) for title in payload.exclude}
+    with _play_cache_lock:
+        candidates = list(_play_cache.items())
+        recordings = dict(_recording_cache)
+    deadline = time.monotonic() + 5
+    songs, seen = [], set()
+    for (source, sid), cached in candidates:
+        _check_cancelled()
+        now = time.monotonic()
+        recorded = recordings.get((source, sid))
+        if not recorded or cached[2] <= now or not _allowed_media_url(cached[1]):
+            continue
+        row = recorded[1]
+        title = row.get("name", row.get("title", ""))
+        artist = " / ".join(artists(row.get("artist")))
+        if not isinstance(title, str) or not title.strip() or not artist:
+            continue
+        display = f"{artist} - {title.strip()}"
+        key = re.sub(r"\s+", "", simplified(display))
+        if key in excluded or key in seen:
+            continue
+        if cached[0] <= now:
+            remaining = deadline - now
+            if remaining <= 0:
+                break
+            try:
+                if not _media_available(cached[1], min(1.2, remaining)):
+                    continue
+            except ResolveFailure as error:
+                if error.status == "cancelled":
+                    raise
+                continue
+            with _play_cache_lock:
+                current = _play_cache.get((source, sid))
+                if current and current[1] == cached[1]:
+                    _play_cache[(source, sid)] = (time.monotonic() + PLAY_CACHE_TTL, cached[1], cached[2])
+        seen.add(key)
+        songs.append({"title": display, "artist": artist, "source": source, "id": sid,
+                      "rel": f"s/{source}/{urllib.parse.quote(sid, safe='')}.mp3",
+                      "_cached": True, "_verified": True})
+        if len(songs) >= payload.limit:
+            break
+    return {"songs": songs, "status": "ready" if songs else "temporary"}
+
+
+class DiscoverRequest(BaseModel):
+    queries: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(min_length=1, max_length=3)
+    prefetch: bool = False
+
+
+def discover(payload):
+    """Search changing pages, sharing playback's quota and retaining metadata only."""
+    queries = list(dict.fromkeys(q.strip() for q in payload.queries if 0 < len(q.strip()) <= 100))
+    if not queries:
+        raise HTTPException(400, "discovery query required")
+    rng = random.SystemRandom()
+    sources = [source for source in ("joox", "netease", "kuwo")
+               if _unsupported.get(source, 0) <= time.monotonic()]
+    status, retry_after, calls, added = "ready", 0, 0, 0
+    deadline = time.monotonic() + 12
+    # Discovery always yields the protected slice to audio verification and
+    # recovery, including when a foreground programme requests new candidates.
+    token = _request_prefetch.set(True)
+    try:
+        for query in queries:
+            for source in sources:
+                if calls >= 3 or time.monotonic() >= deadline:
+                    break
+                calls += 1
+                try:
+                    rows = _api_data("search", source, deadline, name=query, count=30,
+                                     pages=rng.randint(1, 6))
+                except ResolveFailure as error:
+                    if error.status in ("limited", "cancelled"):
+                        raise
+                    status = "temporary"
+                    continue
+                if not isinstance(rows, list):
+                    continue
+                found = []
+                for row in rows:
+                    if not isinstance(row, dict) or not _valid_id(row.get("id")):
+                        continue
+                    title = row.get("name", row.get("title", ""))
+                    artist = " / ".join(artists(row.get("artist")))
+                    if not isinstance(title, str) or not title.strip() or not artist or len(title) + len(artist) > 450:
+                        continue
+                    sid = str(row["id"])
+                    found.append({"title": f"{artist} - {title.strip()}", "artist": artist,
+                                  "source": source, "id": sid,
+                                  "rel": f"s/{source}/{urllib.parse.quote(sid, safe='')}.mp3",
+                                  "discovery": True, "discovery_query": query})
+                    # Keep the API's recording metadata so resolution can probe
+                    # this exact result before repeating a title search.
+                    with _play_cache_lock:
+                        _recording_cache[(source, sid)] = (
+                            time.monotonic() + PLAY_CANDIDATE_TTL, dict(row))
+                        _recording_cache.move_to_end((source, sid))
+                        while len(_recording_cache) > PLAY_CACHE_SIZE:
+                            _recording_cache.popitem(last=False)
+                with _discovery_lock:
+                    for song in found:
+                        key = (simplified(song["artist"]), simplified(song["title"]))
+                        added += key not in _discovery_cache
+                        _discovery_cache[key] = song
+                        _discovery_cache.move_to_end(key)
+                    while len(_discovery_cache) > DISCOVERY_CACHE_SIZE:
+                        _discovery_cache.popitem(last=False)
+                if found:
+                    break
+    except ResolveFailure as error:
+        status, retry_after = error.status, error.retry_after
+        if status == "cancelled":
+            raise
+    finally:
+        _request_prefetch.reset(token)
+    with _discovery_lock:
+        songs = list(_discovery_cache.values())
+    rng.shuffle(songs)
+    return {"status": status, "retry_after": retry_after, "songs": songs[:240],
+            "cached_count": len(songs), "new_count": added}
 
 
 def _valid_id(value):
@@ -689,7 +847,16 @@ def _resolve_recording(payload):
 
 
 def resolve(payload: ResolveRequest):
-    return _resolve_recording(payload)
+    token = _request_prefetch.set(payload.prefetch)
+    calls_token = _request_prefetch_calls.set(0 if payload.prefetch or payload.recommendation else None)
+    limit_token = _request_candidate_limit.set(
+        2 if payload.recommendation and payload.discovery else PREFETCH_RESOLVE_CALL_LIMIT)
+    try:
+        return _resolve_recording(payload)
+    finally:
+        _request_candidate_limit.reset(limit_token)
+        _request_prefetch_calls.reset(calls_token)
+        _request_prefetch.reset(token)
 
 
 async def _run_for_request(request, function):
@@ -734,6 +901,16 @@ async def _run_for_request(request, function):
 @app.post("/resolve")
 async def resolve_route(payload: ResolveRequest, request: Request):
     return await _run_for_request(request, partial(resolve, payload))
+
+
+@app.post("/discover")
+async def discover_route(payload: DiscoverRequest, request: Request):
+    return await _run_for_request(request, partial(discover, payload))
+
+
+@app.post("/cached")
+async def cached_route(payload: CachedRequest, request: Request):
+    return await _run_for_request(request, partial(cached_tracks, payload))
 
 
 @app.get("/lyrics/{source}/{song_id}.json")

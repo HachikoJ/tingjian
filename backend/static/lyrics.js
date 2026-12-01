@@ -1,4 +1,4 @@
-import { parseLyrics, activeLine, lyricEndpoint, lyricRetryAfter, lyricRetryCountdown } from './lyrics-data.js?v=20260912-1';
+import { parseLyrics, activeLine, lyricEndpoint, lyricRetryAfter, lyricRetryCountdown, lyricFailureRetryDelay } from './lyrics-data.js?v=20261018-1';
 import { createRecordMotion } from './record-motion.js?v=20260911-6';
 
 export function createLyricsExperience({ audio, state, seek, demo }) {
@@ -15,6 +15,7 @@ export function createLyricsExperience({ audio, state, seek, demo }) {
   let itemKey = null, controller = null, lines = [], timed = false, active = -2;
   let translations = [], offset = 0, ready = false, motion = true;
   let browseTimer = null, retryTimer = null, retryCountdownTimer = null, suspended = false;
+  let retryAttempt = 0, retryState = null;
   try { motion = localStorage.getItem('tingjian.motion.v1') !== 'off'; } catch { /* Optional preference. */ }
   get('motion-enabled').checked = motion;
 
@@ -89,18 +90,19 @@ export function createLyricsExperience({ audio, state, seek, demo }) {
     clearTimeout(retryTimer); retryTimer = null;
     clearInterval(retryCountdownTimer); retryCountdownTimer = null;
   }
-  function scheduleRetry(item, wait) {
+  function scheduleRetry(item, wait, reason = 'limited', deadline = Date.now() + wait * 1000) {
     clearRetryTimers();
     const key = itemIdentity(item);
-    const deadline = Date.now() + wait * 1000;
+    retryState = { key, deadline, reason };
     const refreshCountdown = () => {
       if (suspended || key !== itemKey || key !== itemIdentity(state())) {
         clearRetryTimers();
         return;
       }
       const remaining = lyricRetryCountdown(deadline);
-      status(remaining > 0 ? `歌词接口正在冷却，将在 ${remaining} 秒后自动重试` : '歌词接口冷却结束，正在自动重试…');
-      panel.dataset.state = 'loading';
+      const message = reason === 'limited' ? '歌词接口正在冷却，将在' : reason === 'timeout' ? '歌词请求超时，' : '歌词加载失败，';
+      status(remaining > 0 ? `${message} ${remaining} 秒后自动重试` : '正在自动重试歌词…');
+      panel.dataset.state = reason === 'limited' ? 'loading' : 'error';
     };
     refreshCountdown();
     get('lyrics-retry').hidden = true;
@@ -114,6 +116,7 @@ export function createLyricsExperience({ audio, state, seek, demo }) {
     if (suspended) return;
     controller?.abort();
     clearRetryTimers();
+    retryState = null;
     clearTimeout(browseTimer); browseTimer = null;
     const request = new AbortController(); controller = request;
     lines = []; translations = []; timed = false; active = -2; offset = 0;
@@ -127,7 +130,7 @@ export function createLyricsExperience({ audio, state, seek, demo }) {
     if (item?.kind !== 'song') { status(item ? '主持人口播中' : '选择歌曲后显示歌词'); return; }
     status('正在获取歌词…');
     panel.dataset.state = 'loading';
-    const timeout = setTimeout(() => request.abort(), 18000);
+    const timeout = setTimeout(() => request.abort('timeout'), 18000);
     try {
       let data;
       if (demo) {
@@ -138,14 +141,22 @@ export function createLyricsExperience({ audio, state, seek, demo }) {
         const response = await fetch(endpoint, { signal: request.signal });
         if (response.status === 429) {
           const payload = await response.json().catch(() => ({}));
-          if (request.signal.aborted || controller !== request) return;
+          if (request.signal.aborted || controller !== request || itemIdentity(item) !== itemIdentity(state())) return;
           scheduleRetry(item, lyricRetryAfter(response, payload));
           return;
         }
-        if (!response.ok) throw new Error();
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null);
+          throw Object.assign(new Error('lyrics response'), {
+            retryable: response.status === 408 || response.status === 425 || response.status >= 500,
+            wait: lyricFailureRetryDelay(retryAttempt, response, payload)
+          });
+        }
         data = await response.json();
       }
-      if (request.signal.aborted || controller !== request) return;
+      if (request.signal.aborted || controller !== request || itemIdentity(item) !== itemIdentity(state())) return;
+      if (typeof data?.lyric !== 'string') throw new Error('invalid lyrics response');
+      retryAttempt = 0;
       ({ lines, timed } = parseLyrics(data.lyric));
       get('lyrics-follow').disabled = !timed;
       const translated = parseLyrics(data.translation);
@@ -157,10 +168,16 @@ export function createLyricsExperience({ audio, state, seek, demo }) {
       get('lyrics-retry').hidden = lines.length > 0;
       draw();
       if (!timed && lines.length) preview(lines[0].text);
-    } catch {
-      if (controller !== request || suspended) return;
-      status(request.signal.aborted ? '歌词请求超时，请重试' : '歌词请求失败，请重试');
-      panel.dataset.state = 'error'; get('lyrics-retry').hidden = false;
+    } catch (error) {
+      if (controller !== request || suspended || itemIdentity(item) !== itemIdentity(state()) || request.signal.aborted && request.signal.reason !== 'timeout') return;
+      if (error.retryable === false) {
+        status('此音源暂时无法提供歌词，可稍后手动重试');
+        panel.dataset.state = 'error'; get('lyrics-retry').hidden = false;
+      } else {
+        const wait = error.wait ?? lyricFailureRetryDelay(retryAttempt);
+        retryAttempt++;
+        scheduleRetry(item, wait, request.signal.reason === 'timeout' ? 'timeout' : 'temporary');
+      }
     } finally { clearTimeout(timeout); }
   }
   function place() {
@@ -169,7 +186,12 @@ export function createLyricsExperience({ audio, state, seek, demo }) {
   function render() {
     const item = state(), key = itemIdentity(item);
     place(); motionState();
-    if (!suspended && key !== itemKey) { itemKey = key; load(item); }
+    if (!suspended && key !== itemKey) {
+      itemKey = key;
+      if (retryState?.key === key && retryState.deadline > Date.now()) {
+        scheduleRetry(item, (retryState.deadline - Date.now()) / 1000, retryState.reason, retryState.deadline);
+      } else { retryAttempt = 0; load(item); }
+    }
   }
   function resumeFollow() { clearTimeout(browseTimer); browseTimer = null; center(true); }
   const manualScroll = () => {
@@ -185,7 +207,10 @@ export function createLyricsExperience({ audio, state, seek, demo }) {
   get('lyrics-offset').addEventListener('input', () => { offset = Math.max(-10, Math.min(10, Number(get('lyrics-offset').value) || 0)); update(true); });
   get('lyrics-offset').addEventListener('change', () => { get('lyrics-offset').value = String(offset); });
   get('lyrics-translation').addEventListener('change', draw);
-  get('lyrics-retry').addEventListener('click', () => load(state()));
+  get('lyrics-retry').addEventListener('click', () => {
+    if (retryState?.deadline > Date.now()) return;
+    retryAttempt = 0; load(state());
+  });
   audio.addEventListener('timeupdate', () => update());
   audio.addEventListener('seeked', () => update(true));
   window.addEventListener('tingjian:layout', place);

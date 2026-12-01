@@ -101,6 +101,77 @@ class RecommendationSelection(unittest.TestCase):
             if "theme" in evidence["sources"]:
                 self.assertIn("午后咖啡", row["themes"])
 
+    def test_half_the_episode_explores_outside_explicit_artist_preferences(self):
+        library = [song(i, artist=f"Favorite {i % 4}", themes=["午后咖啡"])
+                   for i in range(20)] + [song(i) for i in range(20, 60)]
+        signals = {"personalize": True,
+                   "favorites": [library[i]["title"] for i in range(4)]}
+        for seed in range(30):
+            result, meta = select_songs(library, "午后咖啡", signals=signals,
+                                        rng=random.Random(seed))
+            explored = [row for row in result if row["recommendation"]["reason"] == "从在线曲库探索"]
+            self.assertGreaterEqual(len(explored), 4)
+            self.assertTrue(all(not artist_of(row).startswith("favorite") for row in explored))
+            self.assertGreaterEqual(meta["exploration_count"], 4)
+
+    def test_exploration_prefers_online_discovery_and_unfamiliar_artists(self):
+        library = [song(i, themes=["午后咖啡"]) for i in range(30)]
+        discovered = [dict(song(i), discovery=True, discovery_query="在线查询")
+                      for i in range(30, 42)]
+        recently_heard = [f"Artist {i} - Older song" for i in range(30, 38)]
+        result, meta = self.pick(library + discovered, exclude=recently_heard)
+        fresh_artists = {f"artist {i}" for i in range(38, 42)}
+        found = [row for row in result if row.get("discovery")]
+        self.assertEqual(len(found), 4)
+        self.assertEqual({artist_of(row) for row in found}, fresh_artists)
+        self.assertEqual(meta["discovery_count"], 4)
+        for row in found:
+            self.assertIn("online_discovery", row["recommendation"]["sources"])
+            self.assertNotIn("theme", row["recommendation"]["sources"])
+
+    def test_affinity_only_catalog_does_not_claim_exploration(self):
+        library = [song(i, artist=f"Favorite {i % 4}") for i in range(12)]
+        result, meta = self.pick(library, signals={"personalize": True,
+                                                 "favorites": [library[i]["title"] for i in range(4)]})
+        self.assertEqual(len(result), 8)
+        self.assertEqual(meta["exploration_count"], 0)
+        self.assertTrue(meta["exploration_limited"])
+        self.assertTrue(all("explore" not in row["recommendation"]["sources"] for row in result))
+
+    def test_unknown_artist_does_not_make_an_untagged_song_unselectable(self):
+        result, _ = self.pick([{"title": "Uncredited song", "rel": "s/netease/123.mp3"}])
+        self.assertEqual(len(result), 1)
+
+    def test_online_traditional_titles_and_whitespace_match_recent_history(self):
+        library = [{"title": "周杰倫 - 晴天", "artist": "周杰倫", "rel": "s/joox/a.mp3"},
+                   *[song(i) for i in range(20)]]
+        result, meta = self.pick(library, exclude=[" 周杰伦  -  晴 天 "])
+        self.assertFalse(any(row["rel"] == "s/joox/a.mp3" for row in result))
+        self.assertFalse(meta["recent_relaxed"])
+
+    def test_online_traditional_metadata_deduplicates_same_song_and_artist(self):
+        library = [{"title": "周杰伦 - 晴天", "artist": "周杰伦", "rel": "s/netease/a.mp3"},
+                   {"title": "周杰倫 - 晴 天", "artist": "周杰倫", "rel": "s/joox/b.mp3"}]
+        result, meta = self.pick(library)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(meta["catalog_count"], 1)
+
+    def test_dynamic_seed_and_favorite_artists_do_not_require_the_old_track_in_new_pool(self):
+        library = [dict(song(1, "Discovered Artist"), discovery=True),
+                   dict(song(2, "Favorite Artist"), discovery=True),
+                   *[dict(song(i), discovery=True) for i in range(3, 20)]]
+        result, meta = self.pick(library, signals={
+            "personalize": True, "seed": "Discovered Artist - Previous song",
+            "favorites": ["Favorite Artist - Saved song"],
+        })
+        self.assertTrue(meta["seed_artist_available"])
+        related = next(row for row in result if artist_of(row) == "discovered artist")
+        self.assertIn("seed_artist", related["recommendation"]["sources"])
+        for row in result:
+            if artist_of(row) == "favorite artist":
+                self.assertIn("favorite_artist", row["recommendation"]["sources"])
+                self.assertNotIn("explore", row["recommendation"]["sources"])
+
     def test_seed_uses_only_same_artist_and_excludes_seed_itself(self):
         library = [song(0, "Seed Artist"), song(1, "Seed Artist"), *[song(i) for i in range(2, 8)]]
         result, meta = self.pick(library, signals={"seed": library[0]["title"]})

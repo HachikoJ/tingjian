@@ -33,16 +33,16 @@ Tingjian is an AI music radio for listeners who enjoy themed listening and are c
 ## Features
 
 - **Six themes:** Afternoon Coffee, City Walk, Sleep at Night, Nostalgic Hits, Morning Energy, and Mood Station; the program selects tracks, and DeepSeek writes narration in the selected order.
-- **Multiple recommendation sources:** Combine themes, favorite tracks, favorite artists, artist preferences configured by the deployment owner, and exploration candidates. Extend a current track with more works by the same artist and see the actual selection reasons.
+- **Multiple recommendation sources:** Combine dynamic online search results with themes, favorite tracks, favorite artists, and artist preferences configured by the deployment owner. Extend a current track with more works by the same artist and see the actual selection reasons.
 - **Deduplication and variety:** No repeated tracks within a show; recent tracks are avoided where possible and artists are spread out. Shows shorten when candidates are scarce, and any recent-track reuse or relaxed artist limits are disclosed.
 - **Optional preferences:** Listening settings bring together continuous playback, translations, lyric timing, and song preferences. "按我的偏好选歌" (Use my preferences) is off by default. Enabling it allows local favorites, history, and "Recommend less" titles to inform the current recommendation, with privacy details available before opting in. "Recommend less" can be undone; ordinary skips and playback failures are not treated as dislikes, and explicit song requests remain available.
-- **Host narration:** Narration is synthesized on the server CPU with sherpa-onnx running MeloTTS (`vits-melo-tts-zh_en`, mixed Chinese and English) and incurs no third-party call charges. If the local service is unavailable, narration falls back through Alibaba Cloud Model Studio `qwen3-tts-instruct-flash` with the `Cherry` voice, then MiniMax, then edge-tts. ffmpeg balances newly generated narration, while songs play at 85% of the master volume to reduce level differences between speech and music. Original narration is retained when ffmpeg is unavailable or processing fails.
-- **Continuous playback:** A show queue, previous/next segments, seeking and volume, automatic continuation, and stop controls. Missing sources, rate limits, and temporary failures display and announce the reason before automatically trying the next recommendation. When no playable track remains during a quota cooldown, the player rotates through eight pre-generated companion segments about mood, relaxation, conditional weather, and the time of day, then resumes music as soon as the quota recovers. Waiting does not request weather or location data or call GD, DeepSeek, or cloud TTS. Pausing or closing the page cancels requests, lyric recovery, waiting timers, and announcements, and releases audio connections.
+- **Host narration:** Alibaba Cloud Model Studio `qwen3-tts-flash` with the `Maia` voice is the default, followed by MiniMax and edge-tts as fallbacks. Optional server-side CPU synthesis with sherpa-onnx MeloTTS takes priority when enabled. ffmpeg balances newly generated narration, while songs play at 85% of the master volume to reduce level differences between speech and music. Original narration is retained when ffmpeg is unavailable or processing fails.
+- **Continuous playback:** A show queue, previous/next segments, seeking and volume, automatic continuation, and stop controls. Automatic continuation prepares one next programme near the end; manual skips also re-evaluate preparation. Ready programmes hand off directly and in-flight requests are reused. Pause cancels pending preparation; stop and changed themes or preferences clear or replace old results. Missing sources, rate limits, and temporary failures display and announce the reason before automatically trying the next recommendation. When no playable track remains during a quota cooldown, the player rotates through eight pre-generated companion segments about mood, relaxation, conditional weather, and the time of day, then resumes music as soon as the quota recovers. Waiting during a quota cooldown does not request weather or location data or call GD, DeepSeek, or cloud TTS. Pausing or closing the page cancels requests, lyric recovery, waiting timers, and announcements, and releases audio connections.
 - **Focused listening:** A single listening view adapts the disc and lyrics to viewport height to keep the main experience on one screen. Idle and programme-generation states collapse the empty lyric area; playback restores the two-column lyric layout. The track title shares a row with right-aligned following, animation, and settings controls. Theme stations, the queue/favorites/history, and chat open on demand while the bottom player preserves playback context. Appearance follows the system when no preference is saved. Keyboard controls cover Space for play/pause, Left/Right for seeking, and Up/Down for volume; supported browsers also expose system media controls. The official website, credits, and the author's GitHub open in new tabs from the top right; credits display Chinese by default, with English shown after selecting English.
-- **Favorites and history:** Store up to 100 favorites and 50 recent tracks locally in your browser, deduplicated by title; history records songs only once playback actually starts.
+- **Favorites and history:** Store up to 100 favorites and 300 recent tracks locally in your browser, deduplicated by title; history records songs only once playback actually starts.
 - **Song requests:** Chat with Xiaolan, request tracks, or control playback; cancel generation, retry failures, and keep your draft when a request fails.
 - **Online library:** Verify actual audio before adding recommendations or requests to the queue. Search across channels using title, artist, and recording version, with simplified/traditional Chinese matching, multiple candidates, and pagination. Playback failures first refresh the URL, then search for another matching source. An unavailable explicit request identifies the song in the notice and announces the reason. Rate limits, timeouts, and incomplete searches are explained separately and are not reported as missing songs.
-- **Synchronized lyrics:** A spacious lyric view opens when playback starts, with faded theme photography behind highlighted text and independent scrolling inside the lyric area; the same area shows the transcript during host narration. Loading, confirmed missing lyrics, and failures are centered clearly in that area. The fixed player shows the current line; tapping its lyric preview focuses the lyric view and resumes following. LRC lyrics follow playback by default, with tap-to-seek including 0 seconds. Following resumes 3 seconds after manual browsing; only explicitly switching it off keeps it disabled. Delay adjustment from -10 to +10 seconds and optional timestamped translations are available. A 429 response is retried after the server-provided delay. Only a successful 200 response with empty lyrics triggers a strict title, artist, and version match across other channels. Successful results are cached in memory without saving lyric files. Loading, quota waits, cross-channel lookup, confirmed missing lyrics, failures, and timeouts have distinct states; plain text stays untimed.
+- **Synchronized lyrics:** A spacious lyric view opens when playback starts, with faded theme photography behind highlighted text and independent scrolling inside the lyric area; the same area shows the transcript during host narration. Loading, confirmed missing lyrics, and failures are centered clearly in that area. The fixed player shows the current line; tapping its lyric preview focuses the lyric view and resumes following. LRC lyrics follow playback by default, with tap-to-seek including 0 seconds. Following resumes 3 seconds after manual browsing; only explicitly switching it off keeps it disabled. Delay adjustment from -10 to +10 seconds and optional timestamped translations are available. A 429 response is retried after the server-provided delay. Network errors, timeouts, and temporary server failures retry after 10/20/40/60 seconds, respecting longer server cooldowns. Only a successful 200 response with empty lyrics triggers a strict title, artist, and version match across other channels. Successful results are cached in memory without saving lyric files. Loading, quota waits, cross-channel lookup, confirmed missing lyrics, failures, and timeouts have distinct states; plain text stays untimed.
 - **Playback animation:** A rotating disc displays a theme image at its center, surrounded by a black ring supporting colorful glowing edges and layered translucent 3D waves. When the browser and audio source support analysis, the waves flow with actual frequency bands, bass, and volume; otherwise, a smooth playback animation takes over. A 2D ripple fallback is available without WebGL. Motion stops during buffering, pauses, or when the page is hidden. The animation toggle is remembered and system reduced-motion preferences are respected. The theme image is not the track's album artwork.
 
 ## Product preview
@@ -100,7 +100,7 @@ Browser
   → Main app :8100
       → Candidate fusion, recent-track filtering, deduplication, and artist variety
       → DeepSeek writes narration in the selected track order
-      → Local sherpa-onnx MeloTTS synthesizes narration (Qwen / MiniMax / edge-tts as fallbacks)
+      → Model Studio Qwen-TTS synthesizes narration (MiniMax / edge-tts fallbacks, optional local MeloTTS)
       → Online library proxy :8001 reads the playlist
   ← Narration and song playback queue
   → Proxy validates and streams audio with seeking support
@@ -110,7 +110,7 @@ The proxy reads `musiclib/playlist.tsv` and exposes candidate titles and paths a
 
 The 10 channels listed by GD Studio are searched according to actual availability; they are not all continuously available. Search, URL, and lyric requests share a local budget of at most 45 requests per rolling 300 seconds. SQLite shares counts and cooldowns across processes and preserves them across restarts; cache hits and merged concurrent requests do not consume additional slots. Upstream 429 responses retain the full `Retry-After`, without switching channels to continue requests. Cached URLs must still pass an audio probe. With no playable cached track, the player uses pre-generated companion segments and resumes music immediately when permitted. Lyrics resume after `Retry-After`; only empty 200 responses trigger strict cross-channel lookup. See [source resolution and recovery](docs/MUSIC-SOURCES.md).
 
-Recommendations use the current catalog and available metadata without connecting to Embeat models, vector databases, or datasets. Theme matching uses tags curated by this project, not acoustic analysis or collaborative filtering. Shows target eight tracks and shorten when candidates are scarce. If the model fails, template narration uses the same selected tracks. See [recommendation design and the Embeat reference record](docs/EMBEAT-ADAPTATION.md) for rules, privacy boundaries, and validation.
+Recommendations use changing online search results, curated fallback tracks, and their available metadata without connecting to Embeat models, vector databases, or datasets. Theme matching uses tags curated by this project, not acoustic analysis or collaborative filtering. Shows target eight tracks and shorten when candidates are scarce. If the model fails, template narration uses the same selected tracks. See [recommendation design and the Embeat reference record](docs/EMBEAT-ADAPTATION.md) for rules, privacy boundaries, and validation.
 
 ## Quick start
 
@@ -155,18 +155,22 @@ Open the [local demo](http://127.0.0.1:8131/?demo=1). Fixed demo shows are enabl
 
 The demo uses original synthesized instrumental music and clearly labeled original demo copy. Text in the demo lyrics view is not the song's lyrics.
 
+The browser retains the last 300 played tracks. Each episode reserves approximately half its positions for exploration when candidates permit, prioritizing online discoveries and unfamiliar artists. Discovery sends theme search terms and, when personalization is enabled, selected artist search terms to the music service.
+
+During a continuous quota cooldown, the player announces the limit once and then prefers queued or previously verified cached tracks. With no playable cached track it waits silently. Cached recording metadata and CDN addresses support this handoff, and music audio continues to stream from the online provider. Episodes target eight tracks, replace failed candidates within bounded budgets, and report any remaining shortfall.
+
 ### Key configuration
 
 | Variable | Purpose |
 | --- | --- |
-| `DEEPSEEK_KEY` | Command Code API key |
-| `DEEPSEEK_BASE` | OpenAI-compatible endpoint, defaulting to `https://api.commandcode.ai/provider/v1` |
-| `DEEPSEEK_MODEL` | DeepSeek model, defaulting to `deepseek/deepseek-v4.1-flash` |
+| `DEEPSEEK_KEY` | Tokendance API key |
+| `DEEPSEEK_BASE` | OpenAI-compatible endpoint, defaulting to `https://tokendance.space/gateway/v1` |
+| `DEEPSEEK_MODEL` | DeepSeek model, defaulting to `deepseek-v4.1-flash-1017` |
 | `DASHSCOPE_API_KEY` | Alibaba Cloud Model Studio API key for Qwen-TTS |
 | `DASHSCOPE_BASE` | Model Studio API base, defaulting to `https://dashscope.aliyuncs.com/api/v1` |
-| `QWEN_TTS_MODEL` | Qwen-TTS model, defaulting to `qwen3-tts-instruct-flash` |
-| `QWEN_TTS_VOICE` | Qwen voice, defaulting to `Cherry` |
-| `QWEN_TTS_INSTRUCTIONS` | Qwen narration style instruction |
+| `QWEN_TTS_MODEL` | Qwen-TTS model, defaulting to `qwen3-tts-flash` |
+| `QWEN_TTS_VOICE` | Qwen voice, defaulting to `Maia` |
+| `QWEN_TTS_INSTRUCTIONS` | Narration instructions sent to `instruct` models, subject to account availability |
 | `LOCAL_TTS_URL` | Local TTS service URL; empty by default (disabled), set to `http://127.0.0.1:8101` to enable |
 | `LOCAL_TTS_CACHE_ID` | Local model identifier that feeds the cached narration version, defaulting to `sherpa-melo-zh-en-expressive-v1` |
 | `LOCAL_TTS_TIMEOUT` | Per-request local synthesis timeout in seconds, defaulting to 60 |
@@ -181,7 +185,7 @@ The demo uses original synthesized instrumental music and clearly labeled origin
 
 The `NAS_*` names are retained for compatibility and point to the online library proxy. A remote browser cannot reach the server through the server's own `127.0.0.1`; use reachable server URLs for playback.
 
-Narration follows `local MeloTTS -> Qwen -> MiniMax -> edge-tts`; leaving `LOCAL_TTS_URL` unset skips the local service, and configuring any one cloud provider is sufficient. For a dedicated Model Studio workspace, set `DASHSCOPE_BASE` to the DashScope URL ending in `/api/v1` shown in its console.
+Narration defaults to `Qwen -> MiniMax -> edge-tts`. Setting `LOCAL_TTS_URL` gives local MeloTTS priority. Configuring any one cloud provider is sufficient. For a dedicated Model Studio workspace, set `DASHSCOPE_BASE` to the DashScope URL ending in `/api/v1` shown in its console.
 
 Normalization uses two-pass ffmpeg `loudnorm`, targeting -14 LUFS with a -1.5 dBTP true-peak limit and `dual_mono` enabled. Missing ffmpeg, timeouts, or processing failures retain the original audio without blocking narration playback. This applies only to newly generated narration, without reprocessing existing narration or third-party songs. The 0.85 song volume factor leaves the displayed master volume unchanged and does not guarantee identical perceived loudness across all sources.
 
@@ -199,13 +203,14 @@ Normalization uses two-pass ffmpeg `loudnorm`, targeting -14 LUFS with a -1.5 dB
 | Main app :8100 | GET | `/api/playback/cooldown/content.json` | List cooldown companion segments that have been generated |
 | Main app :8100 | GET | `/api/playback/cooldown/<version>/<id>.mp3` | Play a versioned cooldown companion segment |
 | Main app :8100 | GET | `/voice/*.mp3` | Host narration |
-| Library proxy :8001 | GET | `/songs.txt` | Online playlist metadata |
+| Library proxy :8001 | GET | `/songs.txt` | Curated fallback metadata |
+| Library proxy :8001 | POST | `/discover` | Dynamic online candidates sharing the playback request quota |
 | Library proxy :8001 | GET | `/s/<source>/<id>.mp3` | Resolve a track URL and redirect |
 | Same-origin `/music/` → library proxy :8001 | GET | `/music/lyrics/{source}/{song_id}.json` | Fetch lyrics and translations; optional `title/artist` enables strict cross-channel lookup |
 
 Visit counts are deduplicated per browser and Asia/Shanghai calendar day. The server stores only a SHA-256 hash of the browser's anonymous identifier, never its IP address.
 
-`POST /api/show` retains `theme` and `exclude`, and adds an optional `recommendation` object:
+`POST /api/show` retains `theme` and `exclude`. Optional `prefetch: true` selects background preparation (default `false`), sharing the existing quota while reserving capacity for current playback. An optional `recommendation` object is also supported:
 
 ```json
 {

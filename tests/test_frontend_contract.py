@@ -14,6 +14,10 @@ radio = importlib.util.module_from_spec(spec)
 with patch.dict(os.environ, {"DATA_DIR": tempfile.mkdtemp(prefix="tingjian-contract-")}):
     spec.loader.exec_module(radio)
 
+# Tests use explicit discovery fixtures instead of spending the live proxy quota.
+radio.discover_songs = AsyncMock(return_value={"songs": [], "status": "temporary"})
+radio.cached_songs = AsyncMock(return_value={"songs": [], "status": "temporary"})
+
 
 async def request(path, body=None, headers=(), include_headers=False):
     payload = json.dumps(body).encode() if body is not None else b""
@@ -51,7 +55,7 @@ class FrontendContract(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
 
     async def test_frontend_revalidates_cached_resources(self):
-        for path in ("/", "/index.html", "/credits.html", "/quiet.css", "/app.js", "/layout.js", "/record-scene.js"):
+        for path in ("/", "/index.html", "/credits.html", "/quiet.css", "/app.js", "/programme-preload.js", "/layout.js", "/record-scene.js"):
             status, content, headers = await request(path, include_headers=True)
             self.assertEqual(status, 200, path)
             self.assertEqual(headers[b"cache-control"], b"no-cache", path)
@@ -172,8 +176,8 @@ class FrontendContract(unittest.IsolatedAsyncioTestCase):
         self.assertIn('href="style.css?v=20260912-2"', html)
         self.assertIn('href="quiet.css?v=20260917-1"', html)
         self.assertIn('href="listening.css?v=20260912-2"', html)
-        self.assertIn('src="listening.js?v=20260911-6" defer', html)
-        self.assertIn('src="app.js?v=20260912-2" type="module"', html)
+        self.assertIn('src="listening.js?v=20261110-1" defer', html)
+        self.assertIn('src="app.js?v=20261110-3" type="module"', html)
         self.assertIn('<body id="top" class="quiet-ui">', html)
         self.assertNotIn('class="sidebar"', html)
         header = html[html.index('<header class="page-header">'):html.index('</header>')]
@@ -198,11 +202,12 @@ class FrontendContract(unittest.IsolatedAsyncioTestCase):
 
     def test_recent_song_exclusion_is_persistent_and_includes_current_queue(self):
         app = (ROOT / "backend" / "static" / "app.js").read_text()
-        self.assertIn("const RECENT_LIMIT = 50", app)
+        self.assertIn("const RECENT_LIMIT = 300", app)
         self.assertIn("localStorage.getItem(storageKey", app)
         self.assertIn("function episodeExclude()", app)
         self.assertIn("exclude: episodeExclude()", app)
         self.assertIn(".slice(-RECENT_LIMIT)", app)
+        self.assertIn(".slice(-500)", app)
 
     async def test_show_keeps_theme_and_song_text_contract_when_tts_unavailable(self):
         library = [{"title": "Contract Song", "rel": "s/netease/123.mp3"}]

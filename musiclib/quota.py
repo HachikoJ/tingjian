@@ -35,15 +35,24 @@ class RollingQuota:
             blocked = max(state.get("blocked_until", 0), now + cooldown if cooldown else 0)
             if cooldown:
                 connection.execute("INSERT OR REPLACE INTO state VALUES ('blocked_until', ?)", (blocked,))
-            count, oldest = connection.execute("SELECT COUNT(*), MIN(at) FROM requests").fetchone()
+            count = connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
             # Keep a protected slice of the rolling budget for a higher-priority
             # request class (currently first-song lyrics).  The limit is only
             # meaningful when the configured budget is larger than the reserve;
             # this keeps tiny test/development budgets usable.
             reserve_limit = max(0, min(int(reserve_limit or 0), max(0, self.limit - 1)))
             admission_limit = self.limit - reserve_limit
+            # Foreground traffic may already have consumed the protected slice.
+            # Wait until enough entries expire to admit this request class,
+            # rather than repeatedly retrying after only the oldest entry.
+            release_at = 0
+            if count >= admission_limit:
+                release_at = connection.execute(
+                    "SELECT at FROM requests ORDER BY at LIMIT 1 OFFSET ?",
+                    (count - admission_limit,),
+                ).fetchone()[0] + self.window
             wait = max(0, blocked - now,
-                       (oldest + self.window - now) if count >= admission_limit else 0)
+                       release_at - now)
             allowed = wait <= 0
             if reserve and allowed:
                 connection.execute("INSERT INTO requests VALUES (?)", (now,))

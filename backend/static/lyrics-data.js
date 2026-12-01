@@ -57,14 +57,19 @@ export function lyricEndpoint(songUrl, origin, metadata = {}) {
   } catch { return null; }
 }
 
-export function lyricRetryAfter(response, payload, now = Date.now()) {
+export function lyricRetryAfter(response, payload, now = Date.now(), fallback = 300) {
   const detail = payload && typeof payload.detail === 'object' ? payload.detail : payload;
   const raw = detail?.retry_after ?? response?.headers?.get?.('Retry-After');
   const seconds = Number(raw);
   if (Number.isFinite(seconds) && seconds > 0) return Math.max(1, Math.ceil(seconds));
   const date = Date.parse(String(raw || ''));
   if (Number.isFinite(date)) return Math.max(1, Math.ceil((date - now) / 1000));
-  return 300;
+  return fallback;
+}
+
+export function lyricFailureRetryDelay(attempt, response, payload, now = Date.now()) {
+  const backoff = Math.min(60, 10 * 2 ** Math.min(3, Math.max(0, Number(attempt) || 0)));
+  return Math.max(backoff, lyricRetryAfter(response, payload, now, backoff));
 }
 
 export function lyricRetryCountdown(deadline, now = Date.now()) {

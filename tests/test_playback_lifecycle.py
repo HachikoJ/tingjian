@@ -11,6 +11,92 @@ from test_frontend_contract import radio, request
 
 
 class PlaybackLifecycle(unittest.IsolatedAsyncioTestCase):
+    def test_mixed_episode_candidate_uses_shared_sync_resolver(self):
+        self.assertIs(radio.resolve_song, music_sources.resolve_song)
+        song = {"title": "Artist - Song", "rel": "s/netease/1.mp3", "_verified": True}
+        for kind, candidate in (("local", song), ("ncm", {"title": "Song", "artist": "Artist", "id": 1})):
+            with self.subTest(kind=kind), patch.object(radio, "resolve_song", return_value={"song": song}) as resolve:
+                result = radio._resolve_candidate([], [], kind, candidate)
+            self.assertEqual(result, (radio.song_item(song)["url"], song["title"]))
+            resolved = candidate if kind == "local" else dict(candidate, source="netease", id="1")
+            resolve.assert_called_once_with(radio.NAS_LIST_URL, resolved)
+
+    async def playlist_request(self, query=b""):
+        messages = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            messages.append(message)
+
+        await radio.app({
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "method": "GET", "scheme": "http", "path": "/api/radio/playlist",
+            "raw_path": b"/api/radio/playlist", "query_string": query, "root_path": "",
+            "server": ("test", 80), "client": ("slot-test", 1000), "headers": [],
+        }, receive, send)
+        return next(message["status"] for message in messages if message["type"] == "http.response.start")
+
+    async def test_playlist_validation_errors_do_not_exhaust_global_slots(self):
+        with patch.object(radio, "_api_concurrency", asyncio.Semaphore(1)), \
+                patch.object(radio, "_api_rate_buckets", {}), \
+                patch.dict(radio._EPISODE_CACHE, {"text": "cached programme"}):
+            for _ in range(8):
+                self.assertEqual(await self.playlist_request(b"next_ep=invalid"), 422)
+            self.assertEqual(await self.playlist_request(), 200)
+            self.assertEqual(radio._api_concurrency._value, 1)
+
+    async def test_playlist_generation_failure_releases_global_slot(self):
+        with patch.object(radio, "_api_concurrency", asyncio.Semaphore(1)), \
+                patch.object(radio, "_api_rate_buckets", {}), \
+                patch.dict(radio._EPISODE_CACHE, {"text": ""}), \
+                patch.object(radio, "make_mixed_episode", new=AsyncMock(side_effect=RuntimeError("upstream failed"))):
+            self.assertEqual(await self.playlist_request(), 502)
+            radio._EPISODE_CACHE["text"] = "cached programme"
+            self.assertEqual(await self.playlist_request(), 200)
+            self.assertEqual(radio._api_concurrency._value, 1)
+
+    async def test_cancelled_playlist_releases_global_slot(self):
+        started = asyncio.Event()
+
+        async def generate():
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(radio, "_api_concurrency", asyncio.Semaphore(1)), \
+                patch.object(radio, "_api_rate_buckets", {}), \
+                patch.dict(radio._EPISODE_CACHE, {"text": ""}), \
+                patch.object(radio, "make_mixed_episode", side_effect=generate):
+            task = asyncio.create_task(self.playlist_request())
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            radio._EPISODE_CACHE["text"] = "cached programme"
+            self.assertEqual(await self.playlist_request(), 200)
+            self.assertEqual(radio._api_concurrency._value, 1)
+
+    async def test_interrupted_request_body_releases_global_slot(self):
+        route = next(route for route in radio.app.routes if route.path == "/api/show")
+        for failure in (ConnectionError("connection lost"), asyncio.CancelledError()):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch.object(radio, "_api_concurrency", asyncio.Semaphore(1)), \
+                    patch.object(radio, "_api_rate_buckets", {}), \
+                    patch.dict(radio._EPISODE_CACHE, {"text": "cached programme"}):
+                async def receive():
+                    raise failure
+
+                incoming = radio.Request({
+                    "type": "http", "method": "POST", "path": "/api/show",
+                    "headers": [], "query_string": b"", "scheme": "http",
+                    "server": ("test", 80), "client": ("slot-test", 1000),
+                }, receive)
+                with self.assertRaises(type(failure)):
+                    await route.get_route_handler()(incoming)
+                self.assertEqual(await self.playlist_request(), 200)
+                self.assertEqual(radio._api_concurrency._value, 1)
+
     async def test_cancelled_resolution_closes_proxy_connection(self):
         connected, closed = asyncio.Event(), asyncio.Event()
 
@@ -85,7 +171,7 @@ class PlaybackLifecycle(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
-        self.assertCountEqual(cancelled, [song["rel"] for song in candidates])
+        self.assertCountEqual(cancelled, [song["rel"] for song in candidates[:2]])
 
     async def test_reason_audio_never_triggers_per_error_synthesis(self):
         with patch.object(radio, "tts_to_mp3", new=AsyncMock()) as synth:

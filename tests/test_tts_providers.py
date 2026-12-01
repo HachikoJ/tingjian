@@ -19,6 +19,11 @@ with patch.dict(os.environ, {"DATA_DIR": tempfile.mkdtemp(prefix="tingjian-tts-"
 
 
 class QwenSynthesis(unittest.IsolatedAsyncioTestCase):
+    def test_announcement_text_change_invalidates_cached_audio(self):
+        before = radio._announcement_path("limited")
+        with patch.dict(radio.ANNOUNCEMENT_LINES, {"limited": "新的短提醒。"}):
+            self.assertNotEqual(before, radio._announcement_path("limited"))
+
     async def test_inline_base64_audio_is_normalized_and_written(self):
         response = {"output": {"audio": {"data": base64.b64encode(b"WAV").decode()}}}
         with tempfile.TemporaryDirectory() as directory, \
@@ -35,10 +40,21 @@ class QwenSynthesis(unittest.IsolatedAsyncioTestCase):
         body = json.loads(request.data.decode())
         self.assertTrue(request.full_url.endswith(
             "/services/aigc/multimodal-generation/generation"))
-        self.assertEqual(body["model"], "qwen3-tts-instruct-flash")
-        self.assertEqual(body["input"]["voice"], "Cherry")
+        self.assertEqual(body["model"], "qwen3-tts-flash")
+        self.assertEqual(body["input"]["voice"], "Maia")
         self.assertEqual(body["input"]["language_type"], "Chinese")
         self.assertIn("Authorization", request.headers)
+        self.assertNotIn("instructions", body["input"])
+
+    async def test_instruct_model_keeps_style_instructions(self):
+        response = {"output": {"audio": {"data": base64.b64encode(b"WAV").decode()}}}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(radio, "QWEN_TTS_MODEL", "qwen3-tts-instruct-flash"), \
+                patch.object(radio, "post_provider", new=AsyncMock(return_value=json.dumps(response).encode())) as post, \
+                patch.object(radio, "normalize_speech", return_value=b"MP3"):
+            self.assertTrue(await radio.qwen_synth("欢迎收听", Path(directory) / "voice.mp3"))
+        body = json.loads(post.await_args.args[0].data)
+        self.assertEqual(body["input"]["instructions"], radio.QWEN_TTS_INSTRUCTIONS)
 
     async def test_audio_url_is_downloaded_without_provider_auth(self):
         response = {"output": {"audio": {"url": "https://example.test/audio.wav"}}}
@@ -51,6 +67,27 @@ class QwenSynthesis(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(ok)
             self.assertEqual(target.read_bytes(), b"MP3")
         download.assert_awaited_once_with("https://example.test/audio.wav")
+
+    async def test_qwen_oss_http_url_is_upgraded_to_https(self):
+        response = {"output": {"audio": {
+            "url": "http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/audio.wav?signature=test"
+        }}}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(radio, "post_provider", new=AsyncMock(return_value=json.dumps(response).encode())), \
+                patch.object(radio, "_download_audio", new=AsyncMock(return_value=b"WAV")) as download, \
+                patch.object(radio, "normalize_speech", return_value=b"MP3"):
+            self.assertTrue(await radio.qwen_synth("欢迎收听", Path(directory) / "voice.mp3"))
+        download.assert_awaited_once_with(
+            "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/audio.wav?signature=test")
+
+    async def test_other_http_audio_url_still_fails_validation(self):
+        response = {"output": {"audio": {"url": "http://example.test/audio.wav"}}}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(radio, "post_provider", new=AsyncMock(return_value=json.dumps(response).encode())):
+            target = Path(directory) / "voice.mp3"
+            with self.assertRaises(radio.TTSProviderFailure):
+                await radio.qwen_synth("欢迎收听", target)
+            self.assertFalse(target.exists())
 
 
 class TTSRouting(unittest.IsolatedAsyncioTestCase):

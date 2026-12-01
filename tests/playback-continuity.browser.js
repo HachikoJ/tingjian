@@ -1,4 +1,5 @@
 async (page) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -40,7 +41,7 @@ async (page) => {
     proto.play = function () {
       const url = this.src;
       // 模拟：即使元素已解锁，浏览器在后台仍可能拒绝这一次播放；回到前台重试必须成功。
-      if (window.forceBackgroundReject && document.hidden && !url.startsWith('blob:')) {
+      if (this.id === 'audio' && window.forceBackgroundReject && document.hidden && !url.startsWith('blob:')) {
         window.forceBackgroundReject = false;
         return Promise.reject(new DOMException('User gesture required', 'NotAllowedError'));
       }
@@ -67,13 +68,13 @@ async (page) => {
     };
   });
   let resolveStatus = 'limited', intentStatus = 'unavailable', availabilityStatus = 'ready', showFailure = null, showRetryAfter = 2, songIds = ['bad', 'good'];
-  let showDelay = 0, intentDelay = 0, cooldownManifestFailure = false;
+  let showDelay = 0, intentDelay = 0, cooldownManifestFailure = false, showNotice = null;
   let showCalls = 0, resolveCalls = 0, availabilityCalls = 0, cooldownManifestCalls = 0;
   const song = id => ({ kind: 'song', title: id === 'bad' ? '指定歌曲 / 原唱' : `推荐歌曲 ${id}`, artist: '原唱', source: 'netease', id, url: `/music/s/netease/${id}.mp3` });
   await page.route('**/api/show', async route => {
     showCalls++;
     if (showDelay) await page.waitForTimeout(showDelay);
-    return route.fulfill(showFailure ? { status: 429, json: { detail: { status: showFailure, notice: '本轮音源访问额度已用完，将自动继续。', retry_after: showRetryAfter } } } : { json: { items: songIds.map(song) } }).catch(() => {});
+    return route.fulfill(showFailure ? { status: 429, json: { detail: { status: showFailure, notice: '本轮音源访问额度已用完，将自动继续。', retry_after: showRetryAfter } } } : { json: { items: songIds.map(song), notice: showNotice } }).catch(() => {});
   });
   await page.route('**/api/playback/resolve', route => {
     resolveCalls++;
@@ -81,8 +82,9 @@ async (page) => {
   });
   await page.route('**/api/playback/availability', route => {
     availabilityCalls++;
-    return route.fulfill({ json: { status: availabilityStatus, remaining: 20, retry_after: 0 } });
+    return route.fulfill({ json: { status: availabilityStatus, remaining: 20, retry_after: availabilityStatus === 'limited' ? showRetryAfter : 0 } });
   });
+  await page.route('**/api/playback/cached', route => route.fulfill({json:{items:[]}}));
   await page.route('**/api/playback/cooldown/**', route => {
     if (route.request().url().endsWith('/content.json')) {
       cooldownManifestCalls++;
@@ -106,6 +108,15 @@ async (page) => {
   await page.route('**/api/playback/announcement/**', route => route.fulfill({ contentType: 'audio/wav', body: fixture }));
   await page.route('**/music/lyrics/**', route => route.fulfill({ json: { lyric: '[00:00.00]验证歌词' } }));
   const reset = async () => { await page.goto('http://127.0.0.1:8131/'); await page.evaluate(() => { document.querySelector('#auto').checked = false; }); };
+  songIds = ['first', 'second'];
+  await reset(); await page.locator('#generate').click();
+  await page.waitForFunction(() => document.querySelector('audio').src.includes('/first.mp3'));
+  check(await page.locator('#notice').isHidden(), 'successful initial programme clears the preparation notice');
+  showNotice = '本期有需要保留的节目提示。';
+  await reset(); await page.locator('#generate').click();
+  await page.waitForFunction(() => document.querySelector('audio').src.includes('/first.mp3'));
+  check(await page.locator('#notice').isVisible() && await page.locator('#notice-text').textContent() === showNotice, 'new programme notice remains visible after preparation');
+  showNotice = null; songIds = ['bad', 'good'];
   await reset();
   await page.locator('#generate').click();
   check(await page.waitForFunction(() => window.autoplayUnlocked), 'start click primes browser playback permission');
@@ -149,35 +160,27 @@ async (page) => {
   check((await page.locator('#chat-log').textContent()).includes('《用户指定歌曲》未找到相关音源'), 'explicit requested-song failure persists as text');
   check(await page.evaluate(() => window.playEvents.some(event => event.url.includes('/announcement/unavailable.mp3'))), 'explicit missing request has audible reason');
 
-  showFailure = 'limited'; showRetryAfter = 8; await reset(); await page.locator('#generate').click();
-  await page.waitForFunction(() => ['等待自动续播', '小蓝陪你聊一会儿'].includes(document.querySelector('#show-status').textContent));
-  await page.waitForFunction(() => window.playEvents.some(event => event.url.includes('/api/playback/cooldown/')));
-  const startingBeforeQuotaReload = await page.evaluate(() => window.playEvents.filter(event => event.url.includes('/announcement/starting.mp3')).length);
-  const localHour = await page.evaluate(() => new Date().getHours());
-  check((await page.locator('#queue').textContent() || '').includes('心情话题') === false, 'cooldown content stays outside the programme queue');
+  availabilityStatus = 'limited'; showFailure = 'limited'; showRetryAfter = 8;
+  await reset(); await page.locator('#generate').click();
+  await page.waitForFunction(() => document.querySelector('#show-status').textContent === '等待自动续播');
   const blockedShowCalls = showCalls, beforeAvailability = availabilityCalls;
+  const startingBeforeQuotaReload = await page.evaluate(() => window.playEvents.filter(event => event.url.includes('/announcement/starting.mp3')).length);
   await page.waitForTimeout(500);
-  check(showCalls === blockedShowCalls && availabilityCalls === beforeAvailability, 'quota window does not generate or poll early');
-  showFailure = null;
-  const eligibleCount = localHour >= 5 && localHour < 12 || localHour >= 18 || localHour < 5 ? 3 : 2;
-  await page.waitForFunction(count => window.playEvents.filter(event => event.url.includes('/api/playback/cooldown/')).length >= count + 1, eligibleCount);
-  const cooldownIds = await page.evaluate(() => window.playEvents.filter(event => event.url.includes('/api/playback/cooldown/')).map(event => new URL(event.url).pathname.split('/').pop().replace('.mp3', '')));
-  check(new Set(cooldownIds.slice(0, eligibleCount)).size === eligibleCount, 'cooldown does not repeat within a shuffled round');
-  check(cooldownIds[eligibleCount - 1] !== cooldownIds[eligibleCount], 'cooldown does not repeat across a round boundary');
-  check(!cooldownIds.includes('external'), 'cooldown rejects off-origin manifest audio');
-  check(!(localHour >= 5 && localHour < 12) || !cooldownIds.includes('evening'), 'morning cooldown excludes evening-only content');
-  check(!(localHour >= 18 || localHour < 5) || !cooldownIds.includes('morning'), 'evening cooldown excludes morning-only content');
+  check(showCalls === blockedShowCalls && availabilityCalls === beforeAvailability, 'after the reminder no repeated early availability checks occur');
+  check(!await page.evaluate(() => window.playEvents.some(event => event.url.includes('/api/playback/cooldown/'))), 'limited waiting does not loop spoken fillers');
+  showFailure = null; availabilityStatus = 'ready';
   await page.waitForFunction(() => document.querySelector('audio').src.includes('/first.mp3'), null, { timeout: 12000 });
-  check(availabilityCalls === beforeAvailability + 1 && showCalls === blockedShowCalls + 1, 'quota recovery checks availability once then auto-recommends');
-  check(await page.evaluate(count => window.playEvents.filter(event => event.url.includes('/announcement/starting.mp3')).length > count, startingBeforeQuotaReload), 'quota recovery announces programme preparation before reload');
+  check(availabilityCalls === beforeAvailability + 1 && showCalls === blockedShowCalls + 1, 'quota recovery checks once then auto-recommends');
+  check(await page.evaluate(count => window.playEvents.filter(event => event.url.includes('/announcement/starting.mp3')).length === count, startingBeforeQuotaReload), 'recovery does not add another preparation announcement');
+  check(await page.locator('#notice').isHidden(), 'quota recovery clears the waiting notice');
 
-  showRetryAfter = 2; showFailure = 'limited'; await reset(); await page.locator('#generate').click();
+  availabilityStatus = 'limited'; showRetryAfter = 2; showFailure = 'limited'; await reset(); await page.locator('#generate').click();
   await page.waitForFunction(() => ['等待自动续播', '小蓝陪你聊一会儿'].includes(document.querySelector('#show-status').textContent));
   const pausedShowCalls = showCalls, pausedAvailabilityCalls = availabilityCalls;
   await page.locator('#play').click();
   await page.waitForTimeout(2600);
   check(showCalls === pausedShowCalls && availabilityCalls === pausedAvailabilityCalls, 'pause cancels automatic quota resume');
-  showFailure = null; await page.locator('#play').click();
+  availabilityStatus = 'ready'; showFailure = null; await page.locator('#play').click();
   await page.waitForFunction(() => document.querySelector('audio').src.includes('/first.mp3'), null, { timeout: 6000 });
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   check(!(await page.locator('audio').getAttribute('src')), 'pagehide releases active audio');
@@ -196,17 +199,14 @@ async (page) => {
   await page.waitForFunction(() => ['等待自动续播', '小蓝陪你聊一会儿'].includes(document.querySelector('#show-status').textContent));
   const beforeTemporaryShow = showCalls;
   await page.waitForTimeout(3500);
-  check(availabilityCalls === beforeTemporaryCheck + 1 && showCalls === beforeTemporaryShow, 'temporary availability does not trigger expensive generation');
+  check(availabilityCalls >= beforeTemporaryCheck + 1 && showCalls === beforeTemporaryShow, 'temporary availability does not trigger expensive generation');
   await page.locator('#stop').click();
 
-  availabilityStatus = 'ready'; cooldownManifestFailure = true; showFailure = 'limited';
-  const beforeManifestFailureAvailability = availabilityCalls;
+  availabilityStatus = 'limited'; showFailure = 'limited';
   await reset(); await page.locator('#generate').click();
-  await page.waitForFunction(() => window.playEvents.filter(event => event.url.includes('/announcement/waiting.mp3')).length > 0);
-  showFailure = null;
-  await page.waitForFunction(() => document.querySelector('audio').src.includes('/first.mp3'), null, { timeout: 6000 });
-  check(availabilityCalls === beforeManifestFailureAvailability + 1, 'manifest failure still checks availability exactly once at expiry');
-  cooldownManifestFailure = false;
+  await page.waitForFunction(() => document.querySelector('#show-status').textContent === '等待自动续播');
+  check(cooldownManifestCalls === 0, 'limited playback does not request spoken filler manifests');
+  await page.locator('#stop').click();
 
   availabilityStatus = 'ready'; showFailure = null; showDelay = 800;
   await reset(); await page.locator('#generate').click();
@@ -222,18 +222,18 @@ async (page) => {
   check(await page.evaluate(() => window.abortedRequests.includes('/api/intent')), 'pause aborts pending point request');
   check(!(await page.locator('audio').getAttribute('src')), 'late intent response does not insert playback after pause');
 
-  intentDelay = 0; resolveStatus = 'limited'; songIds = ['bad', 'good', 'third'];
+  intentDelay = 0; availabilityStatus = 'limited'; resolveStatus = 'limited'; songIds = ['bad', 'good', 'third'];
   await reset(); await page.locator('#generate').click();
   await page.waitForFunction(() => document.querySelector('audio').src.includes('/good.mp3'));
   const beforeManualQuotaShow = showCalls;
   await page.locator('#generate').click();
-  check((await page.locator('audio').getAttribute('src') || '').startsWith('blob:'), 'known quota announcement replaces current song with the inaudible relay');
+  check(await page.evaluate(() => window.playEvents.filter(event => event.url.includes('/announcement/limited.mp3')).length) === 1, 'known quota does not repeat the reminder');
   await page.waitForFunction(() => document.querySelector('audio').src.includes('/third.mp3'));
   check(showCalls === beforeManualQuotaShow, 'manual generation during known quota continues cached queue without calling show');
   await page.locator('#stop').click();
 
   showFailure = 'limited'; showRetryAfter = 640; await reset(); await page.locator('#generate').click();
-  await page.waitForFunction(() => window.playEvents.some(event => event.url.includes('/api/playback/cooldown/')));
+  await page.waitForFunction(() => document.querySelector('#show-status').textContent === '等待自动续播');
   const beforeLongCooldownAvailability = availabilityCalls;
   await page.waitForTimeout(900);
   check(availabilityCalls === beforeLongCooldownAvailability, '640-second cooldown never probes availability early');
@@ -246,13 +246,16 @@ async (page) => {
   await page.locator('#generate').click();
   await page.waitForFunction(() => document.querySelector('audio').src.includes('/one.mp3'));
   for (const title of ['two', 'three', 'four']) {
+    await page.waitForTimeout(200);
     await page.locator('audio').dispatchEvent('ended');
     await page.waitForFunction(name => document.querySelector('audio').src.includes(`/${name}.mp3`), title);
   }
+  await page.waitForTimeout(200);
   await page.locator('audio').dispatchEvent('ended');
   await page.waitForFunction(() => window.playEvents.some(event => event.url.includes('/announcement/preparing.mp3')));
   check((await page.locator('#show-status').textContent()).includes('准备节目'), 'next programme generation is visibly announced');
   await page.waitForFunction(() => document.querySelector('audio').src.includes('/one.mp3'), null, { timeout: 6000 });
+  check(await page.locator('#notice').isHidden(), 'next programme clears the preparation notice once playback starts');
 
   // 用户点击开始后切到后台：节目加载完成必须自动续播，不能再要一次点击。
   showDelay = 900; showFailure = null; resolveStatus = 'unavailable'; availabilityStatus = 'ready';
@@ -286,5 +289,5 @@ async (page) => {
   check(await page.evaluate(() => document.querySelector('#notice').hidden), 'returning to the page clears the autoplay-blocked notice');
 
   check(errors.length === 0, `page errors: ${errors.join(', ')}`);
-  return { audibleReasons: ['starting', 'limited', 'unavailable', 'temporary', 'preparing'], announcementBeforeNext: true, nextProgrammeAnnouncement: true, cooldownRecoveryAnnouncement: true, missingRequestNotice: true, pauseUnloadAndResumePosition: true, cancelledAnnouncement: true, quotaResume: true, noEarlyQuotaRequests: true, pauseCancelsWait: true, pagehideRelease: true, emptyQueueRequestRecovery: true, temporaryAvailabilityBackoff: true, abortPendingGenerationAndIntent: true, cooldownLocalPeriod: true, cooldownManifestFallback: true, backgroundAutoplay: true, backgroundVisibleRetry: true, showCalls, resolveCalls, availabilityCalls, cooldownManifestCalls, errors };
+  return { audibleReasons: ['starting', 'limited', 'unavailable', 'temporary', 'preparing'], announcementBeforeNext: true, nextProgrammeAnnouncement: true, cooldownRecoveryAnnouncement: true, missingRequestNotice: true, pauseUnloadAndResumePosition: true, cancelledAnnouncement: true, quotaResume: true, noEarlyQuotaRequests: true, pauseCancelsWait: true, pagehideRelease: true, emptyQueueRequestRecovery: true, temporaryAvailabilityBackoff: true, abortPendingGenerationAndIntent: true, singleLimitReminder: true, silentEmptyCacheWait: true, backgroundAutoplay: true, backgroundVisibleRetry: true, showCalls, resolveCalls, availabilityCalls, cooldownManifestCalls, errors };
 }

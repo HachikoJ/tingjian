@@ -9,7 +9,7 @@
            ├─ /、/api/、/voice/ → 127.0.0.1:8100 主应用
            └─ /music/          → 127.0.0.1:8001 在线曲库代理
 
-主应用 → Command Code（DeepSeek）编排节目 → 本地 TTS :8101（sherpa-onnx MeloTTS）合成口播，失败时降级到 Qwen / MiniMax / edge-tts
+主应用 → Tokendance（DeepSeek）编排节目 → 百炼 Qwen-TTS（Maia）合成口播，失败时降级到 MiniMax / edge-tts
 曲库代理 → 在线音乐 API → 校验音频、同源流转发（旧 307 跳转兼容）
 ```
 
@@ -32,7 +32,7 @@
 - 域名 A 记录指向目标服务器；如配置 AAAA，IPv6 也必须能到达同一站点。
 - 腾讯云安全组允许 TCP 80、443，SSH 保留管理所需访问范围。8100、8001 仅绑定回环地址，无需公网放行。
 - 检查已有站点、监听端口和证书，保留其他业务的配置。
-- 服务器能够访问 PyPI、Command Code、阿里云百炼、可选 MiniMax、在线音乐 API 及其音频 CDN。
+- 服务器能够访问 PyPI、Tokendance、阿里云百炼、可选 MiniMax、在线音乐 API 及其音频 CDN。
 
 ```bash
 sudo nginx -t
@@ -86,13 +86,13 @@ NAS_BASE_URL=https://audio.deline.top/music
 RADIO_BASE=https://audio.deline.top
 DATA_DIR=/var/lib/tingjian
 HOST_NAME=小蓝
-DEEPSEEK_BASE=https://api.commandcode.ai/provider/v1
-DEEPSEEK_MODEL=deepseek/deepseek-v4.1-flash
+DEEPSEEK_BASE=https://tokendance.space/gateway/v1
+DEEPSEEK_MODEL=deepseek-v4.1-flash-1017
 DASHSCOPE_BASE=https://dashscope.aliyuncs.com/api/v1
-QWEN_TTS_MODEL=qwen3-tts-instruct-flash
-QWEN_TTS_VOICE=Cherry
+QWEN_TTS_MODEL=qwen3-tts-flash
+QWEN_TTS_VOICE=Maia
 QWEN_TTS_INSTRUCTIONS=温暖亲切、自然松弛，中速，吐字清晰，像真实电台主持人
-LOCAL_TTS_URL=http://127.0.0.1:8101
+LOCAL_TTS_URL=
 LOCAL_TTS_CACHE_ID=sherpa-melo-zh-en-expressive-v1
 LOCAL_TTS_TIMEOUT=60
 LOCAL_TTS_SPEED=1.0
@@ -102,11 +102,13 @@ MINIMAX_MODEL=speech-02-turbo
 MINIMAX_VOICE="Chinese (Mandarin)_Warm_Girl"
 ```
 
-`DEEPSEEK_BASE` 使用 Command Code 的 OpenAI 兼容接口，`deepseek/deepseek-v4.1-flash` 是 `DeepSeek-V4.1-Flash` 在该网关中的模型 ID。已有环境文件中的显式配置优先于代码默认值；更新时同步替换 `DEEPSEEK_KEY`、`DEEPSEEK_BASE` 和 `DEEPSEEK_MODEL`，再重启主服务。
+`DEEPSEEK_BASE` 使用 Tokendance 的 OpenAI 兼容接口，`deepseek-v4.1-flash-1017` 是 `DeepSeek V4.1 Flash 1017` 在该网关中的模型 ID。已有环境文件中的显式配置优先于代码默认值；更新时同步替换 `DEEPSEEK_KEY`、`DEEPSEEK_BASE` 和 `DEEPSEEK_MODEL`，再重启主服务。
 
 百炼专属业务空间使用控制台给出的 DashScope 地址，即 `https://<业务空间主机>/api/v1`；没有专属地址时使用上面的公共地址。`DASHSCOPE_API_KEY` 与可选 `MINIMAX_KEY` 只放服务器运行配置，不放入 Git、前端或命令行参数。systemd 管理器读取 root 所有的环境文件后，以 `tingjian` 用户启动主服务；曲库服务不读取带密钥的配置。
 
-口播按 `本地 MeloTTS -> Qwen -> MiniMax -> edge-tts` 调用。`LOCAL_TTS_URL` 留空时跳过本地服务；云端只配置 Qwen，或只配置 MiniMax，都能工作；两者都未配置时直接使用 edge-tts。`QWEN_TTS_VOICE` 默认 `Cherry`，`MINIMAX_VOICE` 默认 `Chinese (Mandarin)_Warm_Girl`。已有环境文件中的显式值优先于代码默认值，更新代码不会自动覆盖；修改任一声音相关参数并重启后，节目口播、故障播报和固定串场都会使用新的版本文件。
+默认口播按 `Qwen -> MiniMax -> edge-tts` 调用，`LOCAL_TTS_URL` 留空。设为 `http://127.0.0.1:8101` 后，本地 MeloTTS 优先。云端只配置 Qwen，或只配置 MiniMax，都能工作；两者都未配置时直接使用 edge-tts。`QWEN_TTS_VOICE` 默认 `Maia`，`MINIMAX_VOICE` 默认 `Chinese (Mandarin)_Warm_Girl`。已有环境文件中的显式值优先于代码默认值，更新代码不会自动覆盖；修改任一声音相关参数并重启后，节目口播、故障播报和固定串场都会使用新的版本文件。
+
+`qwen3-tts-flash` 使用音色自身的表达方式。需要自然语言风格指令时，可配置账户已验证可调用的 `instruct` 型号，客户端只向这类型号发送 `QWEN_TTS_INSTRUCTIONS`。
 
 新生成的口播，包括本地 MeloTTS 输出，都通过 `backend/speech_audio.py` 做两遍 ffmpeg `loudnorm`：目标 -14 LUFS、真峰值上限 -1.5 dBTP、LRA 7，启用 `dual_mono`，每遍最长 20 秒。输出为 32 kHz、单声道、128 kbps MP3；缺少 ffmpeg、分析值无效、超时或编码失败时保留原音。处理不改写旧口播，也不下载或归一化第三方歌曲。前端歌曲播放音量为主音量乘以 0.85，口播使用主音量，滑杆数值仍表示主音量。
 

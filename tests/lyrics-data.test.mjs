@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseLyrics, activeLine, lyricEndpoint, lyricIdentityTitle, lyricRetryAfter, lyricRetryCountdown } from '../backend/static/lyrics-data.js';
+import { parseLyrics, activeLine, lyricEndpoint, lyricIdentityTitle, lyricRetryAfter, lyricRetryCountdown, lyricFailureRetryDelay } from '../backend/static/lyrics-data.js';
 
 test('LRC supports multiple timestamps, metadata offset, blank instrumental lines and translations', () => {
   const { lines, timed } = parseLyrics('[ar:Example]\n[offset:500]\n[00:03.00][00:08.00]Original\n[00:03.00]Translation\n[00:05.00]\n[00:00.00]Intro');
@@ -66,4 +66,12 @@ test('lyric retry countdown derives a live non-negative value from its deadline'
   assert.equal(lyricRetryCountdown(deadline, now + 233000), 0);
   assert.equal(lyricRetryCountdown(deadline, now + 240000), 0);
   assert.equal(lyricRetryCountdown('invalid', now), 0);
+});
+
+test('temporary lyric failures back off without shortening server cooldowns', () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 100].map(attempt => lyricFailureRetryDelay(attempt)), [10, 20, 40, 60, 60, 60]);
+  assert.equal(lyricFailureRetryDelay(0, { headers: { get: () => '640' } }), 640);
+  assert.equal(lyricFailureRetryDelay(1, null, { detail: { retry_after: 137 } }), 137);
+  assert.equal(lyricFailureRetryDelay(0, { headers: { get: () => '2' } }), 10);
+  assert.equal(lyricFailureRetryDelay(0, { headers: { get: () => 'invalid' } }), 10);
 });

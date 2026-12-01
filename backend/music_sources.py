@@ -1,6 +1,7 @@
 """Client for the music proxy's shared, rate-limited availability checks."""
 import json
 import re
+import random
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,6 +13,82 @@ import aiohttp
 _availability_cache = None
 _availability_cache_at = 0.0
 AVAILABILITY_CACHE_TTL = 30.0
+
+DISCOVERY_TERMS = {
+    "怀旧金曲": ("经典", "老歌", "往事", "岁月", "Yesterday", "时光"),
+    "午后咖啡": ("爵士", "民谣", "acoustic", "coffee", "阳光", "午后"),
+    "元气早班": ("摇滚", "pop", "dance", "清晨", "出发", "阳光"),
+    "深夜安眠": ("piano", "ambient", "夜", "月光", "晚安", "星空"),
+    "城市漫游": ("独立", "city", "旅行", "风", "街", "远方"),
+    "心情小站": ("民谣", "流行", "心", "梦", "光", "love"),
+}
+EXPLORATION_TERMS = ("风", "雨", "光", "梦", "海", "花", "路", "春", "夏", "秋", "冬",
+                     "love", "sun", "night", "jazz", "folk", "soul", "rock", "dance", "piano")
+
+
+async def discover_songs(list_url, theme, recommendation=None, *, prefetch=False):
+    """Discover factual search results; a query is not a genre or mood annotation."""
+    rng = random.SystemRandom()
+    signals = recommendation or {}
+    terms = DISCOVERY_TERMS.get(theme, EXPLORATION_TERMS)
+    query = rng.choice(terms)
+    seed = signals.get("seed", "")
+    favorites = signals.get("favorites", []) if signals.get("personalize") is True else []
+    if seed or favorites:
+        title = seed or rng.choice(favorites)
+        if " - " in title:
+            query = title.split(" - ", 1)[0][:100]
+    queries = list(dict.fromkeys((query, rng.choice(EXPLORATION_TERMS))))
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=16)) as client:
+            async with client.post(urllib.parse.urljoin(list_url, "discover"),
+                                   json={"queries": queries, "prefetch": prefetch}) as response:
+                response.raise_for_status()
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(16384):
+                    body.extend(chunk)
+                    if len(body) > 512 * 1024:
+                        raise ValueError("oversized discovery response")
+                data = json.loads(body)
+        songs = []
+        for song in data.get("songs", []):
+            if (isinstance(song, dict) and song.get("source") in SOURCES
+                    and IDENTIFIER.fullmatch(str(song.get("id", "")))
+                    and isinstance(song.get("title"), str) and 0 < len(song["title"]) <= 500
+                    and isinstance(song.get("artist"), str) and song["artist"].strip()):
+                song = dict(song, rel=f"s/{song['source']}/{urllib.parse.quote(str(song['id']), safe='')}.mp3",
+                            discovery=True)
+                songs.append(song)
+        return {"songs": songs, "status": data.get("status", "temporary"),
+                "retry_after": data.get("retry_after", 0), "cached_count": data.get("cached_count", 0)}
+    except (aiohttp.ClientError, OSError, ValueError, TypeError, AttributeError):
+        return {"songs": [], "status": "temporary", "retry_after": 30, "cached_count": 0}
+
+
+async def cached_songs(list_url, exclude=()):
+    """Read playable cached recording metadata without a GD API request."""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=7)) as client:
+            async with client.post(urllib.parse.urljoin(list_url, "cached"),
+                                   json={"exclude": list(exclude)[-500:], "limit": 16}) as response:
+                response.raise_for_status()
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(16384):
+                    body.extend(chunk)
+                    if len(body) > 128 * 1024:
+                        raise ValueError("oversized cached songs response")
+                data = json.loads(body)
+        songs = []
+        for song in data.get("songs", []):
+            if (isinstance(song, dict) and song.get("source") in SOURCES
+                    and IDENTIFIER.fullmatch(str(song.get("id", "")))
+                    and isinstance(song.get("title"), str) and 0 < len(song["title"]) <= 500
+                    and isinstance(song.get("artist"), str) and song["artist"].strip()):
+                songs.append(dict(song, rel=f"s/{song['source']}/{urllib.parse.quote(str(song['id']), safe='')}.mp3",
+                                  _cached=True, _verified=True))
+        return {"songs": songs, "status": data.get("status", "temporary")}
+    except (aiohttp.ClientError, OSError, ValueError, TypeError, AttributeError):
+        return {"songs": [], "status": "temporary"}
 
 SOURCES = frozenset(("netease", "tencent", "kuwo", "tidal", "qobuz", "joox",
                      "bilibili", "apple", "ytmusic", "spotify"))
@@ -76,12 +153,18 @@ def resolve_song(list_url, song, exclude=()):
         return {"status": "temporary", "searched": []}
 
 
-async def resolve_song_async(list_url, song, exclude=()):
+async def resolve_song_async(list_url, song, exclude=(), *, prefetch=False, recommendation=False):
     # Cancelling this task closes the socket so the proxy stops its search.
+    payload = {**identity(song), "exclude": list(exclude)}
+    if prefetch:
+        payload["prefetch"] = True
+    if recommendation:
+        payload["recommendation"] = True
+        payload["discovery"] = song.get("discovery") is True
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=50)) as client:
             async with client.post(urllib.parse.urljoin(list_url, "resolve"),
-                                   json={**identity(song), "exclude": list(exclude)}) as response:
+                                   json=payload) as response:
                 if response.status != 200:
                     return {"status": "limited" if response.status == 429 else "temporary",
                             "retry_after": int(response.headers.get("Retry-After", 30)), "searched": []}
@@ -99,7 +182,7 @@ async def proxy_availability(list_url):
     global _availability_cache, _availability_cache_at
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as client:
-            async with client.get(urllib.parse.urljoin(list_url, "availability")) as response:
+            async with client.get(urllib.parse.urljoin(list_url, "availability") + "?reserve_limit=12") as response:
                 response.raise_for_status()
                 data = await response.json()
                 if data.get("status") not in ("ready", "limited"):

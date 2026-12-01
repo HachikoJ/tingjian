@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
+from contextvars import ContextVar
 from pathlib import Path
 from threading import Lock
 
@@ -33,25 +34,25 @@ from pydantic import BaseModel, Field
 from typing import Annotated
 
 try:
-    from recommendations import select_songs, track_key
+    from recommendations import artist_of, select_songs, title_key, track_key
     from speech_audio import normalize_speech
-    from music_sources import resolve_song_async, proxy_availability, catalog_match, identity, availability_notice, SOURCES, IDENTIFIER
+    from music_sources import cached_songs, discover_songs, resolve_song, resolve_song_async, proxy_availability, catalog_match, identity, availability_notice, SOURCES, IDENTIFIER
     from wav_validation import validate_pcm16_wav, WavValidationError
 except ModuleNotFoundError:
-    from backend.recommendations import select_songs, track_key
+    from backend.recommendations import artist_of, select_songs, title_key, track_key
     from backend.speech_audio import normalize_speech
-    from backend.music_sources import resolve_song_async, proxy_availability, catalog_match, identity, availability_notice, SOURCES, IDENTIFIER
+    from backend.music_sources import cached_songs, discover_songs, resolve_song, resolve_song_async, proxy_availability, catalog_match, identity, availability_notice, SOURCES, IDENTIFIER
     from backend.wav_validation import validate_pcm16_wav, WavValidationError
 
 # ---------------- 配置 ----------------
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_KEY", "").strip()
-# Command Code 提供 OpenAI 兼容的 DeepSeek 路由
-DEEPSEEK_BASE = os.getenv("DEEPSEEK_BASE", "https://api.commandcode.ai/provider/v1").rstrip("/")
-DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek/deepseek-v4.1-flash")
+# Tokendance 提供 OpenAI 兼容的 DeepSeek 路由
+DEEPSEEK_BASE = os.getenv("DEEPSEEK_BASE", "https://tokendance.space/gateway/v1").rstrip("/")
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-v4.1-flash-1017")
 DASHSCOPE_API_KEY = os.getenv("DASHSCOPE_API_KEY", "").strip()
 DASHSCOPE_BASE = os.getenv("DASHSCOPE_BASE", "https://dashscope.aliyuncs.com/api/v1").rstrip("/")
-QWEN_TTS_MODEL = os.getenv("QWEN_TTS_MODEL", "qwen3-tts-instruct-flash")
-QWEN_TTS_VOICE = os.getenv("QWEN_TTS_VOICE", "Cherry")
+QWEN_TTS_MODEL = os.getenv("QWEN_TTS_MODEL", "qwen3-tts-flash")
+QWEN_TTS_VOICE = os.getenv("QWEN_TTS_VOICE", "Maia")
 QWEN_TTS_INSTRUCTIONS = os.getenv(
     "QWEN_TTS_INSTRUCTIONS",
     "青年女声，温暖、细腻、有亲和力，像真实电台主持人。请根据文案自动切换情绪与语气："
@@ -120,6 +121,9 @@ _provider_budget_used = 0
 _api_rate_lock = Lock()
 _api_rate_buckets = {}
 _api_concurrency = asyncio.Semaphore(API_GLOBAL_CONCURRENCY)
+_show_prefetch_concurrency = asyncio.Semaphore(1)
+_show_prefetch_tts_concurrency = asyncio.Semaphore(1)
+_show_request_context = ContextVar("show_request_context", default=None)
 _tts_concurrency = asyncio.Semaphore(max(1, int(os.getenv("TTS_CONCURRENCY", "4"))))
 _metrics = {}
 _disk_alert_state = None
@@ -283,44 +287,44 @@ class ConnectedRoute(APIRoute):
                 except asyncio.TimeoutError:
                     return JSONResponse({"detail": "服务繁忙，请稍后重试"}, status_code=429,
                                         headers={"Retry-After": "5", "X-Request-ID": request_id})
-            if request.url.path not in {"/api/show", "/api/intent", "/api/chat", "/api/playback/resolve", "/api/talk"}:
-                response = await handler(request)
-                response.headers["X-Request-ID"] = request_id
-                key = f"requests_total|{request.url.path}|{response.status_code}"
-                _metrics[key] = _metrics.get(key, 0) + 1
-                if acquired:
-                    _api_concurrency.release()
-                print(json.dumps({"event": "request", "request_id": request_id,
-                                  "path": request.url.path, "status": response.status_code,
-                                  "duration_ms": round((time.monotonic() - started) * 1000, 1)}, ensure_ascii=False))
-                return response
-            if request.url.path != "/api/talk":
-                await request.body()
-            task = asyncio.create_task(handler(request))
             try:
-                deadline = time.monotonic() + TALK_DEADLINE if request.url.path == "/api/talk" else None
-                while not task.done():
-                    if await request.is_disconnected():
+                if request.url.path not in {"/api/show", "/api/intent", "/api/chat", "/api/playback/resolve", "/api/talk"}:
+                    response = await handler(request)
+                    response.headers["X-Request-ID"] = request_id
+                    key = f"requests_total|{request.url.path}|{response.status_code}"
+                    _metrics[key] = _metrics.get(key, 0) + 1
+                    print(json.dumps({"event": "request", "request_id": request_id,
+                                      "path": request.url.path, "status": response.status_code,
+                                      "duration_ms": round((time.monotonic() - started) * 1000, 1)}, ensure_ascii=False))
+                    return response
+                if request.url.path != "/api/talk":
+                    await request.body()
+                task = asyncio.create_task(handler(request))
+                try:
+                    deadline = time.monotonic() + TALK_DEADLINE if request.url.path == "/api/talk" else None
+                    while not task.done():
+                        if await request.is_disconnected():
+                            task.cancel()
+                            return Response(status_code=499)
+                        if deadline is not None and time.monotonic() >= deadline:
+                            task.cancel()
+                            _metrics["request_deadline_total"] = _metrics.get("request_deadline_total", 0) + 1
+                            return JSONResponse({"detail": "请求处理超时，请稍后重试"}, status_code=504,
+                                                headers={"Retry-After": "5", "X-Request-ID": request_id})
+                        await asyncio.wait({task}, timeout=0.1)
+                    response = await task
+                    response.headers["X-Request-ID"] = request_id
+                    key = f"requests_total|{request.url.path}|{response.status_code}"
+                    _metrics[key] = _metrics.get(key, 0) + 1
+                    print(json.dumps({"event": "request", "request_id": request_id,
+                                      "path": request.url.path, "status": response.status_code,
+                                      "duration_ms": round((time.monotonic() - started) * 1000, 1)}, ensure_ascii=False))
+                    return response
+                finally:
+                    if not task.done():
                         task.cancel()
-                        return Response(status_code=499)
-                    if deadline is not None and time.monotonic() >= deadline:
-                        task.cancel()
-                        _metrics["request_deadline_total"] = _metrics.get("request_deadline_total", 0) + 1
-                        return JSONResponse({"detail": "请求处理超时，请稍后重试"}, status_code=504,
-                                            headers={"Retry-After": "5", "X-Request-ID": request_id})
-                    await asyncio.wait({task}, timeout=0.1)
-                response = await task
-                response.headers["X-Request-ID"] = request_id
-                key = f"requests_total|{request.url.path}|{response.status_code}"
-                _metrics[key] = _metrics.get(key, 0) + 1
-                print(json.dumps({"event": "request", "request_id": request_id,
-                                  "path": request.url.path, "status": response.status_code,
-                                  "duration_ms": round((time.monotonic() - started) * 1000, 1)}, ensure_ascii=False))
-                return response
+                    await asyncio.gather(task, return_exceptions=True)
             finally:
-                if not task.done():
-                    task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
                 if acquired:
                     _api_concurrency.release()
         return connected
@@ -425,6 +429,10 @@ def find_song(library, title):
 
 
 async def verify_song(song, exclude=()):
+    context = _show_request_context.get()
+    if context is not None:
+        return await resolve_song_async(NAS_LIST_URL, song, exclude,
+                                        prefetch=bool(context["prefetch"]), recommendation=True)
     return await resolve_song_async(NAS_LIST_URL, song, exclude)
 
 
@@ -432,6 +440,8 @@ def song_item(song, requested=False):
     lyric_title = identity(song).get("title", "")
     item = {"kind": "song", "url": song_url(song["rel"]) + "?stream=1",
             "title": song["title"], "text": "", "requested": requested}
+    if song.get("_cached"):
+        item["cached"] = True
     if lyric_title:
         item["lyric_title"] = lyric_title
     for field in ("artist", "source", "id", "lyric_id", "recommendation"):
@@ -500,7 +510,7 @@ def template_show(library, theme, tod):
                      {"type": "song", "title": song["title"], "rel": song["rel"]}])
     return show
 
-# ---------------- TTS (本地主; Qwen/MiniMax/edge-tts 备用) ----------------
+# ---------------- TTS (Qwen 主用，可选本地优先；MiniMax/edge-tts 备用) ----------------
 async def local_synth(text, path):
     if not LOCAL_TTS_URL:
         return False
@@ -605,14 +615,12 @@ def _audio_bytes_from_data(value):
 
 
 async def qwen_synth(text, path):
+    model_input = {"text": text, "voice": QWEN_TTS_VOICE, "language_type": "Chinese"}
+    if "instruct" in QWEN_TTS_MODEL:
+        model_input["instructions"] = QWEN_TTS_INSTRUCTIONS
     body = json.dumps({
         "model": QWEN_TTS_MODEL,
-        "input": {
-            "text": text,
-            "voice": QWEN_TTS_VOICE,
-            "language_type": "Chinese",
-            "instructions": QWEN_TTS_INSTRUCTIONS,
-        },
+        "input": model_input,
     }, ensure_ascii=False).encode()
     req = urllib.request.Request(
         f"{DASHSCOPE_BASE}/services/aigc/multimodal-generation/generation",
@@ -627,7 +635,12 @@ async def qwen_synth(text, path):
         if audio.get("data"):
             audio_data = await asyncio.to_thread(_audio_bytes_from_data, audio["data"])
         elif audio.get("url"):
-            audio_data = await _download_audio(audio["url"])
+            url = audio["url"]
+            parts = urllib.parse.urlsplit(url)
+            # DashScope can return an OSS HTTP URL whose object also supports HTTPS.
+            if parts.scheme == "http" and (parts.hostname or "").lower().endswith(".aliyuncs.com"):
+                url = urllib.parse.urlunsplit(parts._replace(scheme="https"))
+            audio_data = await _download_audio(url)
         else:
             print("Qwen TTS 无音频:", payload.get("code") or "missing output.audio")
             raise TTSProviderFailure("qwen response missing audio", retryable=False)
@@ -739,7 +752,7 @@ _fb_round = 0         # 轮换用
 
 ANNOUNCEMENT_LINES = {
     "unavailable": "没有找到这首歌相符的可用音源，接下来尝试下一首推荐。",
-    "limited": "音源检索遇到调用限额，已停止新的检索请求。接下来尝试已有的推荐歌曲；没有可播歌曲时，等待额度恢复后自动继续。",
+    "limited": "音源暂时限流，正在尝试缓存歌曲。",
     "temporary": "音源服务暂时没有响应，检索尚未完成。接下来尝试下一首推荐。",
     "waiting": "目前没有可播放的歌曲，正在等待音源服务或调用额度恢复，稍后会自动继续播放推荐歌曲。",
     "starting": "小蓝正在准备这一期节目，请稍等片刻，音乐马上开始。",
@@ -786,7 +799,8 @@ def _cooldown_path(asset_id):
 
 
 def _announcement_path(reason):
-    return VOICE_DIR / f"notice_{COOLDOWN_CONTENT_VERSION}_{reason}.mp3"
+    text_version = hashlib.sha256(ANNOUNCEMENT_LINES[reason].encode()).hexdigest()[:8]
+    return VOICE_DIR / f"notice_{COOLDOWN_CONTENT_VERSION}_{reason}_{text_version}.mp3"
 
 
 def _fallback_path(index):
@@ -828,7 +842,7 @@ def announcement_file(reason: str):
     path = _announcement_path(reason)
     if not path.is_file() or not path.stat().st_size:
         raise HTTPException(503, "播报缓存准备中", headers={"Retry-After": "30"})
-    return FileResponse(path, media_type="audio/mpeg", headers={"Cache-Control": "public, max-age=3600"})
+    return FileResponse(path, media_type="audio/mpeg", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/playback/cooldown/content.json")
@@ -971,6 +985,10 @@ async def segments_to_items(library, segments, key, add_song_fallback=True):
         if result.get("song"):
             items.append(song_item(result["song"]))
     async def do_tts(fname, text):
+        if (_show_request_context.get() or {}).get("prefetch"):
+            async with _show_prefetch_tts_concurrency:
+                async with _tts_concurrency:
+                    return fname, await tts_to_mp3(text, VOICE_DIR / fname)
         async with _tts_concurrency:
             return fname, await tts_to_mp3(text, VOICE_DIR / fname)
     if talks:
@@ -993,22 +1011,93 @@ async def segments_to_items(library, segments, key, add_song_fallback=True):
     return items
 
 async def make_show(library, theme, tod, tod_note, exclude, recommendation=None):
+    context = _show_request_context.get() or {}
+    signals = recommendation or {}
+    cache_exclude = list(exclude)
+    if signals.get("personalize") is True:
+        cache_exclude.extend(signals.get("history", []))
+    cached = await cached_songs(NAS_LIST_URL, list(dict.fromkeys(cache_exclude))[-500:])
+    cached_by_key = {track_key(song): dict(song, _cached=True, _verified=True) for song in cached["songs"]}
+    library = [dict(song, **cached_by_key.pop(track_key(song), {})) for song in library]
+    library.extend(cached_by_key.values())
     songs, recommendation_meta = select_songs(
         library, theme["name"], exclude, recommendation, load_profile())
     if not songs:
+        if context.get("prefetch"):
+            raise HTTPException(503, {"status": "temporary", "retry_after": 30})
         raise HTTPException(422, "没有可推荐歌曲，请调整少推荐列表或换一首作为推荐起点")
     songs, checks = await verify_recommendations(library, songs, theme, exclude, recommendation)
+    quota_cached_fill = 0
+    if len(songs) < 8 and ("limited" in checks or context.get("discovery_status") == "limited"):
+        # During a quota cooldown, explicitly replay older cached music instead
+        # of delivering a one-song programme. Protect the current queue/recent tail.
+        protected = {title_key(title) for title in exclude[-8:]}
+        used = {track_key(song) for song in songs}
+        older = await cached_songs(NAS_LIST_URL, [*exclude[-8:], *[song["title"] for song in songs]])
+        available = [dict(song, _cached=True, _verified=True) for song in older["songs"]
+                     if title_key(song["title"]) not in protected and track_key(song) not in used]
+        cache_signals = dict(signals, history=[])
+        fill, _ = select_songs(available, theme["name"], (), cache_signals, load_profile(),
+                               count=8 - len(songs)) if available else ([], {})
+        for song in fill:
+            song["recommendation"] = {"channel": "cached", "sources": ["verified_cache"],
+                                      "reason": "音源限流，使用已有的已验证缓存歌曲"}
+        quota_cached_fill = len(fill)
+        songs.extend(fill)
     if not songs:
         status = "limited" if "limited" in checks else "temporary" if "temporary" in checks else "unavailable"
+        if context.get("prefetch") and status == "unavailable":
+            status = "temporary"
         quota = await playback_availability() if status == "limited" else {}
         raise HTTPException(429 if status == "limited" else 503 if status == "temporary" else 422,
                             {"status": status, "notice": availability_notice(status, "本期候选歌曲"),
-                             "retry_after": max(1, int(quota.get("retry_after", 30)))})
+                             "retry_after": max(1, int(quota.get("retry_after", 30)),
+                                                context.get("retry_after", 0))})
     recommendation_meta["count"] = len(songs)
+    verified_artists = [artist_of(song) for song in songs if artist_of(song)]
+    recommendation_meta["artist_limit_relaxed"] = len(verified_artists) > len(set(verified_artists))
+    recommendation_meta["target_count"] = 8
+    recommendation_meta["shortfall"] = max(0, 8 - len(songs))
+    recommendation_meta["partial"] = len(songs) < 8
+    recommendation_meta["cached_count"] = sum(song.get("_cached") is True for song in songs)
+    recommendation_meta["limited"] = "limited" in checks or context.get("discovery_status") == "limited"
+    recommendation_meta["retry_after"] = context.get("retry_after", 30) if recommendation_meta["limited"] else 0
+    recommendation_meta["quota_cached_fill"] = quota_cached_fill
+    if quota_cached_fill:
+        recent_titles = [*exclude, *(signals.get("history", []) if signals.get("personalize") is True else [])]
+        recent_keys = {title_key(title) for title in recent_titles}
+        repeated = sum(title_key(song["title"]) in recent_keys for song in songs)
+        recommendation_meta["recent_relaxed"] = bool(repeated)
+        recommendation_meta["recent_relaxed_count"] = repeated
+        recommendation_meta["notice"] = f"音源限流，已用 {quota_cached_fill} 首可播缓存歌曲补足本期。"
+    channel_counts = {}
+    for song in songs:
+        channel = song.get("recommendation", {}).get("channel", "explore")
+        channel_counts[channel] = channel_counts.get(channel, 0) + 1
+    recommendation_meta["channel_counts"] = channel_counts
+    recommendation_meta["channels"] = list(channel_counts)
+    signals = recommendation or {}
+    familiar_titles = [*exclude, signals.get("seed", "")]
+    if signals.get("personalize") is True:
+        familiar_titles.extend([*signals.get("history", []), *signals.get("favorites", [])])
+    familiar_artists = {artist_of({"title": title}) for title in familiar_titles}
+    familiar_artists.update(artist_of({"artist": artist}) for artist in load_profile().get("artists", [])
+                            if isinstance(artist, str))
+    recommendation_meta["new_artist_count"] = len(
+        {artist_of(song) for song in songs} - familiar_artists - {""})
+    recommendation_meta["discovery_count"] = sum(song.get("discovery") is True for song in songs)
+    recommendation_meta["exploration_target"] = (len(songs) + 1) // 2
+    recommendation_meta["exploration_count"] = sum(
+        song.get("recommendation", {}).get("channel") == "explore" for song in songs)
+    recommendation_meta["exploration_limited"] = (
+        recommendation_meta["exploration_count"] < (len(songs) + 1) // 2)
     recommendation_meta["availability_checked"] = True
     failed = sum(status != "available" for status in checks)
     if failed:
         notice = (f"已跳过 {failed} 首暂未验证可播的候选，本期包含 {len(songs)} 首已验证歌曲。")
+        recommendation_meta["notice"] = "；".join(filter(None, [recommendation_meta.get("notice"), notice]))
+    if len(songs) < 8:
+        notice = f"本期目标 8 首，当前可播 {len(songs)} 首，还缺 {8 - len(songs)} 首可用歌曲。"
         recommendation_meta["notice"] = "；".join(filter(None, [recommendation_meta.get("notice"), notice]))
     titles = json.dumps([song["title"] for song in songs], ensure_ascii=False)
     user = (f"现在是{theme['name']}时段：{tod}，{tod_note}。本期栏目《{theme['name']}》，"
@@ -1052,14 +1141,29 @@ async def make_show(library, theme, tod, tod_note, exclude, recommendation=None)
 async def verify_recommendations(library, candidates, theme, exclude, recommendation):
     """Validate before narration; refill only within the same preference rules."""
     verified, statuses, tried = [], [], set()
-    deadline = time.monotonic() + 60
     target = len(candidates)
-    while candidates and len(verified) < target:
+    for song in candidates:
+        if song.get("_cached") is True:
+            verified.append(dict(song, _verified=True))
+            statuses.append("available")
+            tried.add(song["rel"])
+    candidates = [song for song in candidates if song.get("_cached") is not True]
+    context = _show_request_context.get() or {}
+    signals = recommendation or {}
+    recent_titles = list(exclude)
+    if signals.get("personalize") is True:
+        recent_titles.extend(signals.get("history", []))
+    recent_keys = {title_key(title) for title in recent_titles}
+    attempts = 0
+    deadline = time.monotonic() + (90 if context.get("prefetch") else 60)
+    while candidates and len(verified) < target and attempts < 24:
         remaining = deadline - time.monotonic()
         if remaining < 2:
             statuses.append("temporary")
             break
-        batch = candidates[:target - len(verified)]
+        batch_size = min(2, target - len(verified), 24 - attempts)
+        batch = candidates[:batch_size]
+        attempts += len(batch)
         tried.update(song["rel"] for song in batch)
         tasks = [asyncio.create_task(verify_song(song)) for song in batch]
         try:
@@ -1076,16 +1180,34 @@ async def verify_recommendations(library, candidates, theme, exclude, recommenda
                 continue
             result = task.result()
             statuses.append(result["status"])
+            context["retry_after"] = max(context.get("retry_after", 0), int(result.get("retry_after", 0)))
             if result.get("song"):
                 verified.append(result["song"])
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         if "limited" in statuses or time.monotonic() >= deadline:
             break
+        candidates = candidates[len(batch):]
+        if candidates:
+            continue
         used = {track_key(song) for song in verified}
-        available = [song for song in library if song["rel"] not in tried and track_key(song) not in used]
+        available = [song for song in library if song["rel"] not in tried and track_key(song) not in used
+                     and title_key(song["title"]) not in recent_keys and not song.get("_cached")]
+        # After the balanced first batch, use curated replacements before
+        # spending the remaining shared quota on more uncertain search results.
+        curated = [song for song in available if not song.get("discovery")]
+        if attempts >= 8 and curated:
+            available = curated
         candidates, _ = select_songs(available, theme["name"], exclude, recommendation,
                                      load_profile(), count=target - len(verified)) if available and len(verified) < target else ([], {})
+    if len(verified) < target:
+        used = {track_key(song) for song in verified}
+        available = [song for song in library if song.get("_cached") is True
+                     and track_key(song) not in used and title_key(song["title"]) not in recent_keys]
+        replacements, _ = select_songs(available, theme["name"], exclude, recommendation,
+                                       load_profile(), count=target - len(verified)) if available else ([], {})
+        verified.extend(replacements)
+        statuses.extend("available" for _ in replacements)
     return verified, statuses
 
 SongTitle = Annotated[str, Field(max_length=500)]
@@ -1093,28 +1215,74 @@ SongTitle = Annotated[str, Field(max_length=500)]
 class RecommendationReq(BaseModel):
     personalize: bool = False
     favorites: list[SongTitle] = Field(default_factory=list, max_length=100)
-    history: list[SongTitle] = Field(default_factory=list, max_length=100)
+    history: list[SongTitle] = Field(default_factory=list, max_length=500)
     disliked: list[SongTitle] = Field(default_factory=list, max_length=100)
     seed: SongTitle = ""
 
 class ShowReq(BaseModel):
-    exclude: list[SongTitle] = Field(default_factory=list, max_length=100)
+    exclude: list[SongTitle] = Field(default_factory=list, max_length=500)
     theme: str = Field(default="", max_length=100)
     recommendation: RecommendationReq = Field(default_factory=RecommendationReq)
+    prefetch: bool = False
 
 @app.post("/api/show")
 async def api_show(req: ShowReq):
-    library = await asyncio.to_thread(fetch_library)
-    if not library:
-        raise HTTPException(502, "曲库为空")
-    tod, tod_note = time_of_day()
-    theme = next((t for t in THEMES if t["name"] == req.theme), None) or \
-            __import__("random").choice(THEMES)
-    return await make_show(library, theme, tod, tod_note, req.exclude, req.recommendation.model_dump())
+    if req.prefetch and _show_prefetch_concurrency.locked():
+        raise HTTPException(503, {"status": "temporary", "retry_after": 15})
+    if req.prefetch:
+        await _show_prefetch_concurrency.acquire()
+    token = _show_request_context.set({"prefetch": req.prefetch, "retry_after": 0})
+    try:
+        tod, tod_note = time_of_day()
+        theme = next((t for t in THEMES if t["name"] == req.theme), None) or \
+                __import__("random").choice(THEMES)
+        signals = req.recommendation.model_dump()
+        static, discovered = await asyncio.gather(
+            asyncio.to_thread(fetch_library),
+            discover_songs(NAS_LIST_URL, theme["name"], signals, prefetch=req.prefetch),
+            return_exceptions=True)
+        if isinstance(static, Exception) and not isinstance(static, HTTPException):
+            raise static
+        discovery = discovered if isinstance(discovered, dict) else {"songs": [], "status": "temporary"}
+        _show_request_context.get()["discovery_status"] = discovery["status"]
+        _show_request_context.get()["retry_after"] = max(
+            _show_request_context.get()["retry_after"], int(discovery.get("retry_after", 0)))
+        library = [*discovery["songs"], *(static if isinstance(static, list) else [])]
+        if not library:
+            cached = await cached_songs(NAS_LIST_URL, req.exclude)
+            library = cached["songs"]
+            if not library:
+                raise HTTPException(503, {"status": discovery.get("status", "temporary"),
+                                          "retry_after": max(1, int(discovery.get("retry_after", 30)))})
+        result = await make_show(library, theme, tod, tod_note, req.exclude, signals)
+        result["meta"]["recommendation"]["discovery_status"] = discovery["status"]
+        result["meta"]["recommendation"]["discovery_candidates"] = len(discovery["songs"])
+        return result
+    finally:
+        _show_request_context.reset(token)
+        if req.prefetch:
+            _show_prefetch_concurrency.release()
+
+class CachedPlaybackReq(BaseModel):
+    exclude: list[SongTitle] = Field(default_factory=list, max_length=500)
+
+
+@app.post("/api/playback/cached")
+async def api_cached_playback(req: CachedPlaybackReq):
+    cached, quota = await asyncio.gather(cached_songs(NAS_LIST_URL, req.exclude), playback_availability())
+    items = []
+    for song in cached["songs"]:
+        item = song_item(song)
+        item["cached"] = True
+        item["recommendation"] = {"reason": "限流期间播放已验证缓存歌曲"}
+        items.append(item)
+    return {"items": items, "status": quota.get("status", "temporary"),
+            "retry_after": quota.get("retry_after", 30)}
+
 
 class ChatReq(BaseModel):
     message: str = Field(default="", max_length=1000)
-    exclude: list[SongTitle] = Field(default_factory=list, max_length=100)
+    exclude: list[SongTitle] = Field(default_factory=list, max_length=500)
 
 @app.post("/api/chat")
 async def api_chat(req: ChatReq):
@@ -1125,7 +1293,7 @@ async def api_chat(req: ChatReq):
 
 class IntentReq(BaseModel):
     message: str = Field(default="", max_length=1000)
-    exclude: list[SongTitle] = Field(default_factory=list, max_length=100)
+    exclude: list[SongTitle] = Field(default_factory=list, max_length=500)
     state: dict = Field(default_factory=dict)
 
 

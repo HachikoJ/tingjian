@@ -28,12 +28,20 @@
 
 推荐先校验再生成对应口播，失败候选按原偏好规则补位；只输出已验证歌曲。主动点歌不受近期过滤或少推荐记录限制。播放期间失效时先刷新原地址，再检索未失败的匹配音源。故障原因先用文字说明并播放缓存的原因播报，再自动推进；不会为每次故障重新调用 TTS。无可播队列时给出等待提示，按服务允许的时间自动恢复，不连续生成失败节目或密集查询被限流的 API。
 
+## 下一期预备
+
+开启自动续播后，网页在剩余不超过两首歌曲或估计剩余时长不超过 5 分钟时，后台准备下一期。每页只保留一期备用节目和一个在途任务；选歌排除当前整期及近期歌曲。后台准备不打断当前音频，也不显示准备提示。节目结束、手动切到队尾或主动换期时复用同一个任务，备用节目就绪则直接切换，不重复生成或额外播放准备播报。
+
+`POST /api/show` 可选 `prefetch: true`（默认 `false`），曲库代理 `POST /resolve` 同样接受该标记。主服务每个进程只允许一个后台节目生成任务，后台同时最多校验两首、合成一段口播，单个候选最多发起 6 次未缓存 GD 请求，给其他候选保留检索机会；其 GD 请求与前台共用原有 45 次预算，并在同一预算内保留 12 次给当前播放与歌词。后台失败静默遵守 `retry_after`，不会使当前播放进入冷却；真正需要下一期时，后台失败可以转为一次普通优先级请求，普通请求失败后继续按恢复时间等待。准备任务等待较长时使用现有缓存陪伴内容，不临时调用 TTS 填补等待。
+
+手动切歌与自然结束在短时间内发生时合并推进；暂停取消尚在请求的预备任务，已准备好的结果可留待恢复播放，最长保留 15 分钟。停止会清空备用节目。切换主题、改变推荐偏好或插入点播歌曲会让旧备用结果失效，旧响应不能覆盖新状态。关闭自动续播会取消尚未完成的后台任务，用户仍可明确手动切换到下一期。
+
 ## 歌词恢复
 
 - 当前音频携带的 `source` 和 `lyric_id` 是歌词首选身份；歌词 ID 不假定等于音频 ID。
 - 首选渠道返回 HTTP 200 且歌词内容为空时，才按歌名、歌手和录音版本严格匹配 `netease`、`kuwo`、`tencent`、`joox`，再获取匹配候选的歌词。优先复用解析器中已经匹配的候选，随后每个渠道最多搜索第一页；翻唱、现场、伴奏、重混或歌手不符的结果不会用作补位。
-- 429 返回“等待额度”及 `retry_after`，网页到期后自动续取；临时网络错误保持失败状态。两者都不能缓存为空，也不能据此显示“确实无歌词”。
-- 歌曲切换、暂停、手动停止或关闭页面会取消歌词请求和恢复计时；旧请求晚到不能覆盖当前歌曲。
+- 429 返回“等待额度”及 `retry_after`，网页到期后自动续取；网络错误、18 秒请求超时、无效响应及 HTTP 408/425/5xx 按 10、20、40、60 秒退避自动重试，服务端给出更长等待时遵守该期限。成功后停止重试，200 空歌词和明确不支持等其他 4xx 保留手动重试，不循环请求。限流和临时失败都不能缓存为空，也不能据此显示“确实无歌词”。
+- 歌曲切换、暂停、手动停止或关闭页面会取消歌词请求和恢复计时；同一首歌暂停后恢复时保留原冷却截止时间，不提前请求，也不重新延长完整等待；旧请求晚到不能覆盖当前歌曲。
 - 成功歌词仅在代理进程内缓存 6 小时；最多保留 128 条。只有四个回退渠道均已检索且未命中时，空结果才缓存 60 秒；受限于 18 秒总预算或最多 6 个歌词候选而未完成时不缓存为空。歌词搜索、候选取词和原渠道取词仍共享每 300 秒 45 次的总预算，跨渠道补找不会绕过本地额度或上游冷却。
 
 暂停会取消节目、点歌、音源恢复与歌词请求，停止原因播报和等待计时，并卸载音频连接；队列与当前位置保留，用户恢复播放后再加载。关闭页面同样终止本页资源。服务端协作取消已断开的请求，避免继续发起后续上游检索；已经发送的外部请求仍计入额度，不因取消退还。手动切曲或旧请求晚到不会覆盖用户的新播放状态。
@@ -56,12 +64,28 @@
 
 ## English
 
+With automatic continuation enabled, the browser prepares one next programme when at most two songs remain or the estimated remaining time is at most five minutes. A ready programme is consumed once; an in-flight request is reused at handoff. Optional `prefetch: true` on `/api/show` and the proxy `/resolve` uses one background generation slot, two concurrent recording checks, at most six uncached GD calls per candidate, and one narration synthesis, reserving twelve calls within the existing shared budget for foreground work. Background failures stay quiet, respect retry delays and may yield to one foreground attempt when playback actually needs the programme. Pause cancels pending work while retaining ready data for up to fifteen minutes; stop clears it. Theme and preference changes invalidate old results. No song audio is pre-downloaded.
+
 Every recommendation and explicit song request must pass recording identity matching and a real audio range probe before admission. The resolver searches the ten channels listed by GD Studio, respecting artist and version constraints. Searches, URLs, and lyrics share exactly 45 allowed requests per rolling 300 seconds. SQLite transactions coordinate processes sharing the same database and preserve counts and cooldowns across restarts. Cache hits and merged requests do not consume additional slots. Upstream `Retry-After` is never shortened, including waits longer than 300 seconds. Rate limits and incomplete searches are never reported as proof that a song does not exist.
 
 Missing sources, rate limits, and temporary failures produce a text notice and a cached spoken explanation before the player tries the next recommendation. Explicit missing-song notices identify the requested track. Cached URLs are probed again without GD requests. With nothing playable during a cooldown, the player rotates through eight pre-generated companion segments about mood, relaxation, conditional weather, and the time of day, synthesized by the currently available Qwen, MiniMax, or edge-tts provider. It performs no live weather or location lookup and makes no GD, DeepSeek, or cloud TTS calls while waiting. Availability checks consume no GD quota; music resumes immediately when allowed. Pausing or closing the page cancels requests, companion segments, waiting timers, and audio connections; pause retains the queue and playback position. Cooperative server cancellation stops further searches, while requests already sent still count. Same-origin streaming supports seeking without saving song audio.
 
-Lyrics first use the audio item's `source` and `lyric_id`. Only an empty HTTP 200 response triggers strict cross-channel fallback by title, artist, and recording version. A 429 response carries `retry_after` and is retried when due; rate limits and temporary failures are never cached as empty or presented as confirmed missing lyrics. Track changes, pause, stop, and page close cancel lyric requests and retry timers. The proxy holds at most 128 entries: successful lyrics for six hours and, only after all four fallback channels have been searched, an empty result for 60 seconds. An 18-second total budget and six candidate limit constrain fallback without bypassing quota. Primary fetches and cross-channel fallback still share the same 45-request rolling budget and upstream cooldown.
+Lyrics first use the audio item's `source` and `lyric_id`. Only an empty HTTP 200 response triggers strict cross-channel fallback by title, artist, and recording version. A 429 response carries `retry_after` and is retried when due. Network errors, 18-second timeouts, invalid responses, and HTTP 408/425/5xx retry after 10/20/40/60 seconds, respecting longer server cooldowns. Success stops retries; empty 200 responses and other 4xx errors remain manually retryable. Rate limits and temporary failures are never cached as empty or presented as confirmed missing lyrics. Track changes, pause, stop, and page close cancel lyric requests and retry timers. Resuming the same track preserves its original cooldown deadline. The proxy holds at most 128 entries: successful lyrics for six hours and, only after all four fallback channels have been searched, an empty result for 60 seconds. An 18-second total budget and six candidate limit constrain fallback without bypassing quota. Primary fetches and cross-channel fallback still share the same 45-request rolling budget and upstream cooldown.
 
 The availability, cached announcement, cooldown manifest, and versioned cooldown-audio endpoints support this recovery flow. The manifest lists only generated files. The lyric endpoint remains backward compatible and accepts optional `title` and `artist`; its 429 response supplies both `Retry-After` and structured status details. Song-request failures include a `next` action, and `/api/show` errors use a structured `detail` object. The quota database contains counts and cooldowns, not media, signed URLs, lyrics, or user input. Upgrading from in-memory accounting requires an initial 300-second migration cooldown, or a longer known upstream wait. Keep the current database during rollback. Before running an older implementation that cannot read it, wait until the recorded cooldown has ended and 300 seconds have elapsed since the last GD request, and retain the 45-request limit. Playlists and favorites require no migration.
 
 官方参考 / Reference: [GD 音乐台 API](https://music-api.gdstudio.xyz/api.php)，文档更新日期 2026-06-26，核验日期 2026-09-09。GD Studio 的服务规则与项目致谢继续适用。
+
+## 动态发现
+
+`POST /discover` 接收最多 3 个检索词与可选 `prefetch`。每次最多 3 次搜索、总计约 12 秒，关键词与分页轮换，搜索及后续播放校验共用原有滚动额度。发现请求始终保留 12 次额度给音频校验、当前播放与歌词。仅缓存真实歌曲元数据，最多 2000 条，每次返回最多 240 条；下一次搜索可以继续引入其他歌曲。缓存的搜索录音资料可供解析器优先探测，入队仍须校验实际音频。
+
+`/api/show` 合并动态发现和精选补充目录，每期优先保留约半数探索位置。`discovery_status` 与 `discovery_candidates` 表示当次发现状态和候选数，`discovery_count` 表示最终通过验证的新发现歌曲数。上游失败时使用已有元数据和精选清单，按实际返回状态说明可用性。
+
+## 限流音乐接力与节目补足
+
+每个连续限流周期仅播一次限流提醒，音频结束前做一次只读额度检查。仍受限时优先用当前队列、预备节目或 `POST /api/playback/cached` 返回的歌曲续播；本周期缓存歌去重，地址失效后跳过，缓存为空则静默等待。额度恢复后在曲目结束边界接入新节目。准备等待也只保留一次初始提醒。
+
+缓存是已验证录音资料与 CDN 播放地址，歌曲音频通过在线 CDN 播放。曲库代理 `POST /cached` 最多返回 16 首，过期的短验证窗口仅探测原 CDN 地址，总计最多约 5 秒，不调用 GD 搜索或取链。非限流节目补足遵守近期和少推荐过滤。限流时可明确回放较早缓存歌曲补齐节目，保护当前队列尾部、已选歌曲和少推荐记录，并在节目摘要中标明。
+
+节目目标 8 首。候选逐批最多 2 首验证，每首新发现候选最多 2 次未缓存上游请求，精选候选保留最多 6 次以校验其他码率或渠道，总计最多尝试 24 个新候选；缓存可播曲参与选歌并在不足时补位。`target_count`、`count`、`cached_count`、`partial` 和 `shortfall` 返回实际情况。额度检查等待至少 12 次请求的余量，避免仅恢复一次调用就重复启动节目生成。主动点歌与播放修复保留原有跨渠道检索能力。
